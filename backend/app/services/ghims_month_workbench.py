@@ -1,10 +1,10 @@
 """
-Month workbench for GHIMS-approved NHIA claims.
+Month workbench for NHIS claims on GHIMS.
 
-GHIMS "Sponsors to vet" NHIS totals = Visitation WHERE WorkingMonthID AND SponsorID=I101
-(not only vwNHIAClaimLines). Lines fill payload details; header-only rows stay sparse.
-including claims that may not yet have NHIA lines. Lines still come from
-vwNHIAClaimLines when present.
+The list matches GHIMS Sponsors-to-vet: every NHIS visitation in the working month
+(SponsorID I101), not only visits already marked approved. Visit modes:
+V002 approved, V001 pending, V006 on admission. Lines fill payload details;
+header-only rows stay sparse. This module reads GHIMS. It does not write approval back.
 """
 from __future__ import annotations
 
@@ -31,13 +31,140 @@ from app.services.ghims_live_compare import (
 
 SOURCE_GHIMS_LIVE = "ghims_live"
 
-# Codes officers set on the imported claim. EMC/EME are the raw GHIMS values and must not replace these.
+# Codes on the HMS claim form. EMC/EME are GHIMS's raw values for the same
+# Emergency/Acute Episode tick, which the claim form stores as EAE.
 OFFICER_ATTENDANCE_CODES = {"EAE", "CFU", "ANC", "PNC"}
+_GHIMS_RAW_ATTENDANCE = {"EME": "EAE", "EMC": "EAE"}
+# MedicalOutcomeID -> the code the GHIMS claim form shows in Service outcome.
+# Discharged, attended, and billing outcomes display as DISC. Death, transfer,
+# absconding, and discharge against advice keep their own codes.
+_GHIMS_OUTCOME_TO_CLAIM_FORM = {
+    "M000": "DISC",
+    "M001": "DISC",
+    "M005": "DISC",
+    "M006": "DISC",
+    "M007": "DISC",
+    "M008": "DISC",
+    "M009": "DISC",
+    "M010": "DISC",
+    "M011": "DISC",
+    "M002": "DIED",
+    "M002B": "DIED",
+    "M003": "TFOT",
+    "M004": "ABSC",
+    "M012": "DAMA",
+}
+_CLAIM_FORM_OUTCOMES = set(_GHIMS_OUTCOME_TO_CLAIM_FORM.values())
+
+
+def canonical_attendance(raw: Any) -> str:
+    """One of EAE, CFU, ANC, PNC. GHIMS EME/EMC become EAE. Anything else is dropped."""
+    code = str(raw or "").strip().upper()
+    code = _GHIMS_RAW_ATTENDANCE.get(code, code)
+    if code in OFFICER_ATTENDANCE_CODES:
+        return code
+    return ""
+
+
+def attendance_from_ghims(header: Optional[Dict[str, Any]], payload: Optional[Dict[str, Any]] = None) -> str:
+    header = header or {}
+    payload = payload or {}
+    setup = canonical_attendance(header.get("nhiaAttendanceType") or header.get("NHIAAttendanceType"))
+    if setup:
+        return setup
+    return canonical_attendance(header.get("typeOfAttendance") or payload.get("typeOfAttendance"))
+
+
+def service_outcome_from_ghims(outcome_id: Any) -> str:
+    """The service-outcome code the GHIMS claim form shows for this visit."""
+    code = str(outcome_id or "").strip().upper()
+    if code in _CLAIM_FORM_OUTCOMES:
+        return code
+    return _GHIMS_OUTCOME_TO_CLAIM_FORM.get(code, "")
+
+
+def apply_ghims_claim_form_fields(payload: Dict[str, Any], header: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    header = header or {}
+    attendance = attendance_from_ghims(header, payload)
+    if attendance:
+        payload["typeOfAttendance"] = attendance
+    outcome_id = header.get("medicalOutcomeID") or header.get("MedicalOutcomeID") or payload.get("_ghimsMedicalOutcomeID")
+    outcome = service_outcome_from_ghims(outcome_id)
+    if outcome:
+        payload["serviceOutcome"] = outcome
+    if outcome_id:
+        payload["_ghimsMedicalOutcomeID"] = str(outcome_id).strip().upper()
+    return payload
 
 # GHIMS Sponsors-to-vet "NATIONAL HEALTH INSURANCE SCHEME" / I101
 NHIS_SPONSOR_ID = "I101"
 # GHIMS VisitMode: V002 APPROVED, V006 ON ADMISSION, V001 PENDING
 GHIMS_APPROVED_VISIT_MODE = "V002"
+GHIMS_PENDING_VISIT_MODE = "V001"
+GHIMS_ON_ADMISSION_VISIT_MODE = "V006"
+
+
+def normalize_visit_mode(code: Any) -> str:
+    return str(code or "").strip().upper()
+
+
+def visit_mode_kind(code: Any) -> str:
+    """approved | pending | on_admission | other.
+
+    A blank mode is the claim-lines fallback, which has no VisitMode column.
+    Those rows stay in the approved bucket so the older lines view still lists.
+    """
+    c = normalize_visit_mode(code)
+    if c in ("", GHIMS_APPROVED_VISIT_MODE):
+        return "approved"
+    if c == GHIMS_PENDING_VISIT_MODE:
+        return "pending"
+    if c == GHIMS_ON_ADMISSION_VISIT_MODE:
+        return "on_admission"
+    return "other"
+
+
+def status_for_new_ghims_row(code: Any) -> str:
+    kind = visit_mode_kind(code)
+    if kind == "approved":
+        return "claims_vetted"
+    if kind == "on_admission":
+        return "ghims_on_admission"
+    return "ghims_pending"
+
+
+def summarize_visit_modes(codes: List[Any]) -> Dict[str, int]:
+    out = {
+        "ghims_count": 0,
+        "approved_count": 0,
+        "pending_count": 0,
+        "on_admission_count": 0,
+        "other_count": 0,
+    }
+    for code in codes:
+        out["ghims_count"] += 1
+        kind = visit_mode_kind(code)
+        if kind == "approved":
+            out["approved_count"] += 1
+        elif kind == "pending":
+            out["pending_count"] += 1
+        elif kind == "on_admission":
+            out["on_admission_count"] += 1
+        else:
+            out["other_count"] += 1
+    return out
+
+
+def stamp_visit_mode(payload: Dict[str, Any], header: Optional[Dict[str, Any]]) -> str:
+    header = header or {}
+    code = normalize_visit_mode(
+        header.get("visitModeID")
+        or header.get("VisitModeID")
+        or payload.get("_ghimsVisitMode")
+    )
+    if code:
+        payload["_ghimsVisitMode"] = code
+    return code
 
 
 def month_key_from_bill_id(bill_month_id: str) -> str:
@@ -214,8 +341,8 @@ def _payload_from_nhia_lines(lines: List[Dict[str, Any]]) -> Dict[str, Any]:
         "typeOfService": tos_norm,
         "isUnbundled": "",
         "includesPharmacy": includes,
-        "typeOfAttendance": str(h.get("typeOfAttendance") or "").strip(),
-        "serviceOutcome": "",
+        "typeOfAttendance": attendance_from_ghims(h),
+        "serviceOutcome": service_outcome_from_ghims(h.get("medicalOutcomeID") or h.get("MedicalOutcomeID")),
         "specialtyAttended": "",
         "principalGDRG": principal,
         "dateOfService": dates,
@@ -224,6 +351,7 @@ def _payload_from_nhia_lines(lines: List[Dict[str, Any]]) -> Dict[str, Any]:
         "medicines": medicines,
         "procedures": procedures,
         "_ghimsBillMonthID": str(h.get("billMonthID") or "").strip(),
+        "_ghimsVisitMode": normalize_visit_mode(h.get("visitModeID") or h.get("VisitModeID")),
         "_admissionDate": adm,
         "_dischargeDate": dis,
     }
@@ -266,8 +394,8 @@ def _sparse_payload_from_header(h: Dict[str, Any]) -> Dict[str, Any]:
         "typeOfService": tos_norm,
         "isUnbundled": "",
         "includesPharmacy": "0",
-        "typeOfAttendance": str(h.get("typeOfAttendance") or "").strip(),
-        "serviceOutcome": "",
+        "typeOfAttendance": attendance_from_ghims(h),
+        "serviceOutcome": service_outcome_from_ghims(h.get("medicalOutcomeID") or h.get("MedicalOutcomeID")),
         "specialtyAttended": "",
         "principalGDRG": "",
         "dateOfService": dates,
@@ -276,6 +404,7 @@ def _sparse_payload_from_header(h: Dict[str, Any]) -> Dict[str, Any]:
         "medicines": [],
         "procedures": [],
         "_ghimsBillMonthID": str(h.get("billMonthID") or h.get("WorkingMonthID") or "").strip(),
+        "_ghimsVisitMode": normalize_visit_mode(h.get("visitModeID") or h.get("VisitModeID")),
         "_admissionDate": adm,
         "_dischargeDate": dis,
         "_sparseHeader": True,
@@ -283,13 +412,24 @@ def _sparse_payload_from_header(h: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _refresh_date_fields(existing_payload: Optional[Dict[str, Any]], rebuilt: Dict[str, Any]) -> Dict[str, Any]:
-    """Update only date-of-service / admission / discharge / typeOfService on existing payloads."""
+    """Update service dates and the live GHIMS visit mode on existing payloads."""
     payload = dict(existing_payload or {})
     payload["dateOfService"] = rebuilt.get("dateOfService") or []
     payload["_admissionDate"] = rebuilt.get("_admissionDate") or ""
     payload["_dischargeDate"] = rebuilt.get("_dischargeDate") or ""
     if rebuilt.get("typeOfService"):
         payload["typeOfService"] = rebuilt["typeOfService"]
+    mode = normalize_visit_mode(rebuilt.get("_ghimsVisitMode"))
+    if mode:
+        payload["_ghimsVisitMode"] = mode
+    incoming_attendance = attendance_code(rebuilt)
+    if attendance_code(payload) not in OFFICER_ATTENDANCE_CODES and incoming_attendance in OFFICER_ATTENDANCE_CODES:
+        payload["typeOfAttendance"] = incoming_attendance
+    incoming_outcome = str(rebuilt.get("serviceOutcome") or "").strip().upper()
+    if incoming_outcome:
+        payload["serviceOutcome"] = incoming_outcome
+    if rebuilt.get("_ghimsMedicalOutcomeID"):
+        payload["_ghimsMedicalOutcomeID"] = rebuilt.get("_ghimsMedicalOutcomeID")
     return payload
 
 
@@ -344,6 +484,11 @@ def _visitation_month_headers(bill_id: str) -> Optional[List[Dict[str, Any]]]:
         else:
             select_bits.append("CAST(NULL AS varchar(64)) AS typeOfAttendance")
 
+        if "VisitModeID" in cols:
+            select_bits.append("v.VisitModeID AS visitModeID")
+        else:
+            select_bits.append("CAST(NULL AS varchar(16)) AS visitModeID")
+
         # Patient fields often live on Patient / Client join
         join_sql = ""
         if "PatientID" in cols:
@@ -397,18 +542,33 @@ def _visitation_month_headers(bill_id: str) -> Optional[List[Dict[str, Any]]]:
                 "CAST(NULL AS varchar(32)) AS gender",
             ])
 
+        if "MedicalOutcomeID" in cols:
+            select_bits.append("v.MedicalOutcomeID AS medicalOutcomeID")
+        else:
+            select_bits.append("CAST(NULL AS varchar(16)) AS medicalOutcomeID")
+
+        setup_join = ""
+        if "SpecialistTypeID" in cols:
+            cur.execute(
+                """
+                SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+                WHERE TABLE_SCHEMA='dbo' AND TABLE_NAME='nhia_specialistType_setup'
+                """
+            )
+            if cur.fetchone():
+                setup_join = " LEFT JOIN dbo.nhia_specialistType_setup ns ON ns.SpecialistTypeID = v.SpecialistTypeID "
+                select_bits.append("ns.NHIAAttendanceType AS nhiaAttendanceType")
+
         where = [
             "v.WorkingMonthID = ?",
             "(v.SponsorID = ? OR v.InsuranceSchemeID LIKE ?)",
         ]
         params = [bill_id, NHIS_SPONSOR_ID, f"%{NHIS_SPONSOR_ID}%"]
-        if "VisitModeID" in cols:
-            where.append("v.VisitModeID = ?")
-            params.append(GHIMS_APPROVED_VISIT_MODE)
         sql = f"""
             SELECT {", ".join(select_bits)}
             FROM dbo.Visitation v
             {join_sql}
+            {setup_join}
             WHERE {" AND ".join(where)}
             ORDER BY v.VisitationID
         """
@@ -442,16 +602,20 @@ def list_ghims_bill_months() -> List[Dict[str, Any]]:
                       v.WorkingMonthID AS billMonthID,
                       wm.WorkingMonthName,
                       wm.WorkMonth,
-                      COUNT(*) AS claim_count
+                      COUNT(*) AS claim_count,
+                      SUM(CASE WHEN v.VisitModeID = 'V002'
+                                OR v.VisitModeID IS NULL
+                                OR LTRIM(RTRIM(v.VisitModeID)) = '' THEN 1 ELSE 0 END) AS approved_count,
+                      SUM(CASE WHEN v.VisitModeID = 'V001' THEN 1 ELSE 0 END) AS pending_count,
+                      SUM(CASE WHEN v.VisitModeID = 'V006' THEN 1 ELSE 0 END) AS on_admission_count
                     FROM dbo.Visitation v
                     LEFT JOIN dbo.WorkingMonth wm ON wm.WorkingMonthID = v.WorkingMonthID
                     WHERE v.WorkingMonthID IS NOT NULL AND LTRIM(RTRIM(v.WorkingMonthID)) <> ''
                       AND (v.SponsorID = ? OR v.InsuranceSchemeID LIKE ?)
-                      AND v.VisitModeID = ?
                     GROUP BY v.WorkingMonthID, wm.WorkingMonthName, wm.WorkMonth
                     ORDER BY v.WorkingMonthID DESC
                     """,
-                    (NHIS_SPONSOR_ID, f"%{NHIS_SPONSOR_ID}%", GHIMS_APPROVED_VISIT_MODE),
+                    (NHIS_SPONSOR_ID, f"%{NHIS_SPONSOR_ID}%"),
                 )
                 rows = _rows_as_dicts(cur)
                 used_visitation = True
@@ -484,11 +648,20 @@ def list_ghims_bill_months() -> List[Dict[str, Any]]:
         key = month_key_from_bill_id(bill_id)
         name = str(r.get("WorkMonth") or r.get("WorkingMonthName") or "").strip()
         label = month_label(key) if key.count("-") == 1 else (f"{name} claims" if name else bill_id)
+        total = int(r.get("claim_count") or 0)
+        approved = int(r.get("approved_count") or 0) if used_visitation else total
+        pending = int(r.get("pending_count") or 0) if used_visitation else 0
+        on_admission = int(r.get("on_admission_count") or 0) if used_visitation else 0
+        other = max(0, total - approved - pending - on_admission) if used_visitation else 0
         out.append({
             "month_key": key,
             "bill_month_id": bill_id,
             "label": label,
-            "ghims_count": int(r.get("claim_count") or 0),
+            "ghims_count": total,
+            "approved_count": approved,
+            "pending_count": pending,
+            "on_admission_count": on_admission,
+            "other_count": other,
             "count_source": "visitation" if used_visitation else "vwNHIAClaimLines",
         })
     return out
@@ -694,7 +867,7 @@ def sync_month_from_ghims(
 ) -> Dict[str, Any]:
     headers = fetch_month_claim_headers(month_key)
     grouped = fetch_month_claim_lines(month_key)
-    # Universe = GHIMS APPROVED visits only (not ON ADMISSION / PENDING).
+    # Full GHIMS month: approved, pending, and on admission.
     by_id: Dict[str, Dict[str, Any]] = {}
     for h in headers:
         cid = str(h.get("claimID") or "").strip()
@@ -716,10 +889,13 @@ def sync_month_from_ghims(
             rebuilt = _payload_from_nhia_lines(lines)
         else:
             rebuilt = _sparse_payload_from_header(header)
+        apply_ghims_claim_form_fields(rebuilt, header)
         main_item = main_items.get(cid)
         main_attendance = attendance_code(main_item.payload if main_item is not None else None)
         if main_attendance in OFFICER_ATTENDANCE_CODES:
             rebuilt["typeOfAttendance"] = main_attendance
+        stamp_visit_mode(rebuilt, header)
+        kind = visit_mode_kind(rebuilt.get("_ghimsVisitMode"))
 
         item = existing.get(cid)
         if item:
@@ -727,8 +903,15 @@ def sync_month_from_ghims(
             st = (item.status or "").strip().lower()
             has_pharm = bool(getattr(item, "pharmacy_vetted_at", None))
             has_doc = bool(getattr(item, "doctor_vetted_at", None))
-            # Live GHIMS rows: claims-vetted unless pharmacy/doctor actually vetted.
-            if st in ("vetted", "draft", "") and not has_pharm and not has_doc and st != "flagged" and st != "finalized" and st != "merged":
+            # Only an approved GHIMS visit enters the local vetting queue.
+            # Pending and on-admission rows stay visible, and are not exportable.
+            if (
+                kind == "approved"
+                and st in ("vetted", "draft", "", "ghims_pending", "ghims_on_admission")
+                and not has_pharm
+                and not has_doc
+                and st not in ("flagged", "finalized", "merged")
+            ):
                 if st != "claims_vetted":
                     item.status = "claims_vetted"
             new_payload = _refresh_date_fields(item.payload if isinstance(item.payload, dict) else {}, rebuilt)
@@ -742,6 +925,8 @@ def sync_month_from_ghims(
                 or old.get("_dischargeDate") != new_payload.get("_dischargeDate")
                 or old.get("typeOfService") != new_payload.get("typeOfService")
                 or old.get("typeOfAttendance") != new_payload.get("typeOfAttendance")
+                or str(old.get("serviceOutcome") or "").strip().upper() != str(new_payload.get("serviceOutcome") or "").strip().upper()
+                or normalize_visit_mode(old.get("_ghimsVisitMode")) != normalize_visit_mode(new_payload.get("_ghimsVisitMode"))
             ):
                 old_snap = snapshot_payload(old)
                 item.payload = new_payload
@@ -763,7 +948,7 @@ def sync_month_from_ghims(
             batch_id=batch.id,
             claim_claim_id=cid,
             row_index=created + 1,
-            status="claims_vetted",
+            status=status_for_new_ghims_row(rebuilt.get("_ghimsVisitMode")),
             member_no=member_no,
             payload=rebuilt,
         )
@@ -786,10 +971,10 @@ def sync_month_from_ghims(
         .filter(ClaimXmlImportItem.batch_id == batch.id)
         .all()
     )
-    approved = set(by_id.keys())
+    on_ghims = set(by_id.keys())
     for extra in extras:
         cid = str(extra.claim_claim_id or "").strip()
-        if cid in approved:
+        if cid in on_ghims:
             continue
         st = (extra.status or "").strip().lower()
         if st in ("finalized", "merged"):
@@ -811,11 +996,19 @@ def sync_month_from_ghims(
         pass
     db.commit()
     db.refresh(batch)
+    summary = summarize_visit_modes([
+        h.get("visitModeID") or h.get("VisitModeID")
+        for h in by_id.values()
+    ])
     return {
         "month_key": month_key,
         "label": month_label(month_key),
         "batch_id": batch.id,
-        "ghims_count": len(claim_ids),
+        "ghims_count": summary["ghims_count"],
+        "approved_count": summary["approved_count"],
+        "pending_count": summary["pending_count"],
+        "on_admission_count": summary["on_admission_count"],
+        "other_count": summary["other_count"],
         "created": created,
         "already_in_aghims": linked,
         "dates_refreshed": refreshed,
@@ -846,6 +1039,7 @@ def serialize_item_row(item: ClaimXmlImportItem, ghims_header: Optional[Dict[str
         "type_of_service": p.get("typeOfService") or h.get("typeOfService"),
         "type_of_attendance": p.get("typeOfAttendance") or h.get("typeOfAttendance"),
         "status": item.status if item else "pending_sync",
+        "ghims_visit_mode": normalize_visit_mode(p.get("_ghimsVisitMode") or h.get("visitModeID") or h.get("VisitModeID")),
         "pharmacy_vetted": bool(getattr(item, "pharmacy_vetted_at", None)) if item else False,
         "doctor_vetted": bool(getattr(item, "doctor_vetted_at", None)) if item else False,
         "visit_date": visit or _iso_day(h.get("admissionDate")),

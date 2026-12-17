@@ -964,6 +964,8 @@ export const claimsAPI = {
   revertGhimsMerge: (sourceId) => api.post(`/claims/ghims-import/items/${sourceId}/revert-merge`),
   bulkUpdateGhimsImportItemsStatus: (itemIds, action, comment = null) =>
     api.patch('/claims/ghims-import/items/bulk-status', { item_ids: itemIds, action, comment }),
+  finalizeGhimsImportDrafts: (batchId) =>
+    api.post(`/claims/ghims-import/batches/${batchId}/finalize-drafts`, {}, { timeout: 180000 }),
   getGhimsImportAssignees: (category = null) =>
     api.get('/claims/ghims-import/assignees', category ? { params: { category } } : undefined),
   assignGhimsImportItem: (itemId, { assigned_to_id = null, assignment_note = null, category = 'doctor' } = {}) =>

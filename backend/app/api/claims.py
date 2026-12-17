@@ -43,6 +43,7 @@ from app.services.ghims_month_workbench import (
     list_ghims_bill_months,
     month_label,
     serialize_item_row,
+    summarize_visit_modes,
     sync_month_from_ghims,
 )
 from app.services.cxf_claims import (
@@ -3099,10 +3100,17 @@ def get_ghims_month(
     claims = [serialize_item_row(existing.get(str(h.get("claimID") or "").strip()), h) for h in headers]
     vetted = sum(1 for c in claims if c.get("status") == "vetted")
     in_aghims = sum(1 for c in claims if c.get("in_aghims"))
+    summary = summarize_visit_modes([
+        h.get("visitModeID") or h.get("VisitModeID") for h in headers
+    ])
     return {
         "month_key": month_key,
         "label": month_label(month_key),
-        "ghims_count": len(headers),
+        "ghims_count": summary["ghims_count"],
+        "approved_count": summary["approved_count"],
+        "pending_count": summary["pending_count"],
+        "on_admission_count": summary["on_admission_count"],
+        "other_count": summary["other_count"],
         "aghims_count": in_aghims,
         "vetted_count": vetted,
         "claims": claims,
@@ -3116,7 +3124,7 @@ def sync_ghims_month(
     current_user: User = Depends(require_role(["Claims", "Admin", "Doctor", "PA"])),
     _module_check: User = Depends(require_module_permission("claims", "create")),
 ):
-    """Pull GHIMS-approved claims for the month into AGHIMS as claims-vetted rows."""
+    """Pull every NHIS claim for the month. Approved rows enter vetting; pending rows stay listed."""
     _ensure_claim_vetting_columns(db)
     try:
         return sync_month_from_ghims(db, month_key, get_effective_creator_id(db, current_user), create_missing=True)
@@ -3133,7 +3141,7 @@ def backfill_ghims_month(
     current_user: User = Depends(require_admin_or_super_admin),
     _module_check: User = Depends(require_module_permission("claims", "create")),
 ):
-    """Admin: fetch already-approved GHIMS claims for this month (pre-module history)."""
+    """Admin: fetch the full GHIMS month, approved and not yet approved."""
     _ensure_claim_vetting_columns(db)
     try:
         result = sync_month_from_ghims(db, month_key, get_effective_creator_id(db, current_user), create_missing=True)
@@ -4891,6 +4899,7 @@ def get_ghims_import_batch(
             "type_of_service": p.get("typeOfService") or p.get("type_of_service"),
             "type_of_attendance": p.get("typeOfAttendance"),
             "specialty_attended": p.get("specialtyAttended"),
+            "ghims_visit_mode": str(p.get("_ghimsVisitMode") or "").strip().upper(),
             "status": i.status,
             "flag_comment": i.flag_comment,
             "missing_sections": missing_sections,
@@ -6017,6 +6026,86 @@ def bulk_update_ghims_import_items_status(
 
     db.commit()
     return {"updated": len(items), "action": action, "item_ids": sorted([i.id for i in items])}
+
+
+@router.post("/ghims-import/batches/{batch_id}/finalize-drafts")
+def finalize_draft_ghims_import_items(
+    batch_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(["Claims", "Admin", "Doctor", "PA"])),
+    _module_check: User = Depends(require_module_permission("claims", "update")),
+):
+    """Finalize every draft in an XML import.
+
+    A claim that fails validation is flagged with the reason. The rest are still finalized.
+    """
+    batch = db.query(ClaimXmlImportBatch).filter(ClaimXmlImportBatch.id == batch_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+    items = (
+        db.query(ClaimXmlImportItem)
+        .filter(ClaimXmlImportItem.batch_id == batch_id)
+        .all()
+    )
+    from app.core.datetime_utils import utcnow
+
+    finalized = 0
+    flagged_now = []
+    for item in items:
+        status = (item.status or "").strip().lower()
+        if status != "draft":
+            continue
+        old_payload = snapshot_payload(item.payload)
+        try:
+            payload = _validate_and_normalize_ghims_payload(db, item.payload or {})
+        except HTTPException as exc:
+            detail = exc.detail
+            comment = detail if isinstance(detail, str) else str(detail)
+            comment = comment.strip() or "Could not finalize this claim."
+            item.status = "flagged"
+            item.finalized_at = None
+            item.flag_comment = comment[:800]
+            _audit_ghims_item(
+                db,
+                item,
+                current_user,
+                "flagged",
+                details={"bulk_finalize": True, "comment": item.flag_comment},
+            )
+            flagged_now.append({
+                "id": item.id,
+                "claim_claim_id": item.claim_claim_id,
+                "comment": item.flag_comment,
+            })
+            continue
+        item.payload = payload
+        item.status = "finalized"
+        item.finalized_at = utcnow()
+        item.flag_comment = None
+        item.member_no = member_no_from_ghims_payload(payload) or None
+        _audit_ghims_item(
+            db,
+            item,
+            current_user,
+            "finalized",
+            old_payload=old_payload,
+            new_payload=payload,
+            details={"bulk_finalize": True},
+        )
+        finalized += 1
+
+    db.commit()
+    remaining = sum(
+        1 for item in items
+        if (item.status or "").strip().lower() not in ("finalized", "merged")
+    )
+    return {
+        "batch_id": batch_id,
+        "finalized": finalized,
+        "flagged": len(flagged_now),
+        "remaining": remaining,
+        "flagged_claims": flagged_now,
+    }
 
 
 class GhimsAssignBody(BaseModel):
