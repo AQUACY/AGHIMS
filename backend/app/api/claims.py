@@ -5939,7 +5939,44 @@ def delete_ghims_import_batch(
     batch = db.query(ClaimXmlImportBatch).filter(ClaimXmlImportBatch.id == batch_id).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found.")
-    db.delete(batch)
+
+    from app.models.claim_vetting_event import ClaimVettingEvent
+
+    item_ids = [
+        row[0]
+        for row in db.query(ClaimXmlImportItem.id)
+        .filter(ClaimXmlImportItem.batch_id == batch_id)
+        .all()
+    ]
+    if item_ids:
+        db.query(ClaimVettingEvent).filter(
+            ClaimVettingEvent.item_id.in_(item_ids)
+        ).delete(synchronize_session=False)
+        db.query(ClaimItReportError).filter(
+            ClaimItReportError.ghims_import_item_id.in_(item_ids)
+        ).update(
+            {ClaimItReportError.ghims_import_item_id: None},
+            synchronize_session=False,
+        )
+        db.query(ClaimXmlImportItem).filter(
+            ClaimXmlImportItem.batch_id == batch_id
+        ).update(
+            {ClaimXmlImportItem.merged_into_id: None},
+            synchronize_session=False,
+        )
+        db.query(ClaimXmlImportItem).filter(
+            ClaimXmlImportItem.batch_id == batch_id
+        ).delete(synchronize_session=False)
+    db.query(ClaimItReportBatch).filter(
+        ClaimItReportBatch.ghims_import_batch_id == batch_id
+    ).update(
+        {ClaimItReportBatch.ghims_import_batch_id: None},
+        synchronize_session=False,
+    )
+    db.expire_all()
+    batch = db.query(ClaimXmlImportBatch).filter(ClaimXmlImportBatch.id == batch_id).first()
+    if batch:
+        db.delete(batch)
     db.commit()
     return {"deleted": True}
 
