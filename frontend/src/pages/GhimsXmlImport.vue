@@ -1548,7 +1548,7 @@ async function finalizeDrafts() {
     $q.dialog({
       title: 'Finalize draft claims',
       message: drafts
-        ? `Finalize ${drafts} draft claim(s). If one fails, it is flagged with the reason and the rest are still finalized.`
+        ? `Finalize ${drafts} draft claim(s). Dose, frequency, and days are only a check — a usable Unparsed line is enough. If one fails, it is flagged with the reason and the rest are still finalized.`
         : 'There are no draft claims. This will report how many still need to be looked at.',
       cancel: true,
       persistent: true,

@@ -4,6 +4,7 @@ Claims management endpoints
 import io
 import re
 import zipfile
+from copy import deepcopy
 from fastapi import APIRouter, Depends, HTTPException, status, Response, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from sqlalchemy import text, func, or_
@@ -30,6 +31,7 @@ from app.models.claimit_report import ClaimItReportBatch, ClaimItReportError
 from app.services.claimit_report_parser import parse_claimit_report_html
 from app.models.claim_xml_import import ClaimXmlImportBatch, ClaimXmlImportItem
 from app.services.claim_xml_import_parser import parse_claims_xml, build_claims_xml_from_payloads
+from app.services.ghims_prescription import hydrate_prescription, prescription_ready_for_finalize
 from app.services.ghims_live_compare import (
     GhimsLiveConfigError,
     GhimsLiveNotFound,
@@ -4415,6 +4417,60 @@ def _resolve_ghims_batch_for_claimit_report(
     return None, "none"
 
 
+def _claimit_outcome_is_error(outcome: Optional[str]) -> bool:
+    return str(outcome or "").strip().upper() == "ERROR"
+
+
+def _reopen_finalized_claimit_error_claims(
+    db: Session,
+    errors_list: List[dict],
+    canonical_items: dict,
+    current_user: User,
+) -> Dict[str, int]:
+    """Reopen finalized claims that came back from ClaimIT with ERROR. WARNING-only claims stay finalized."""
+    error_claim_ids = {
+        str(err.get("claim_id") or "").strip()
+        for err in errors_list
+        if _claimit_outcome_is_error(err.get("outcome")) and str(err.get("claim_id") or "").strip()
+    }
+    reopened_ghims = 0
+    reopened_hms = 0
+    if not error_claim_ids:
+        return {"ghims": 0, "hms": 0}
+
+    seen_item_ids = set()
+    for claim_id in error_claim_ids:
+        item = canonical_items.get(claim_id)
+        if item is None or item.id in seen_item_ids:
+            continue
+        seen_item_ids.add(item.id)
+        status = (item.status or "").strip().lower()
+        if status == "merged" or status != "finalized":
+            continue
+        item.status = "draft"
+        item.finalized_at = None
+        _refresh_vet_workflow_status(item)
+        _audit_ghims_item(
+            db,
+            item,
+            current_user,
+            "reopened",
+            details={"reason": "claimit_error_upload"},
+        )
+        reopened_ghims += 1
+
+    hms_claims = db.query(Claim).filter(Claim.claim_id.in_(list(error_claim_ids))).all()
+    for claim in hms_claims:
+        status = (claim.status or "").strip().lower()
+        if status == ClaimStatus.MERGED.value or status != ClaimStatus.FINALIZED.value:
+            continue
+        claim.status = ClaimStatus.REOPENED.value
+        _refresh_vet_workflow_status(claim)
+        reopened_hms += 1
+
+    return {"ghims": reopened_ghims, "hms": reopened_hms}
+
+
 @router.post("/claimit-report/upload")
 async def upload_claimit_report(
     file: UploadFile = File(...),
@@ -4488,6 +4544,9 @@ async def upload_claimit_report(
             row_index=err.get("row_index"),
             ghims_import_item_id=main_item.id if main_item is not None else None,
         ))
+    reopened = _reopen_finalized_claimit_error_claims(
+        db, errors_list, canonical_items, current_user
+    )
     db.commit()
     db.refresh(batch)
     return {
@@ -4499,6 +4558,9 @@ async def upload_claimit_report(
         "ghims_import_batch_id": ghims_batch_id,
         "ghims_import_batch_file_name": ghims_file_name,
         "ghims_match_reason": ghims_match_reason,
+        "reopened_error_claims": reopened["ghims"] + reopened["hms"],
+        "reopened_ghims_items": reopened["ghims"],
+        "reopened_hms_claims": reopened["hms"],
     }
 
 
@@ -5027,8 +5089,24 @@ def _ghims_medicine_row_has_data(med: dict, prescription: Optional[dict] = None)
     )
 
 
+def _hydrate_ghims_payload_prescriptions(payload: dict) -> dict:
+    medicines = (payload or {}).get("medicines")
+    if not isinstance(medicines, list):
+        return payload
+    for med in medicines:
+        if not isinstance(med, dict):
+            continue
+        prescription = med.get("prescription") if isinstance(med.get("prescription"), dict) else {}
+        med["prescription"] = hydrate_prescription(prescription)
+    return payload
+
+
 def _ghims_medicine_missing_fields(med: dict, prescription: dict) -> List[str]:
-    """Required drug fields for save/finalize and pharmacy vetting."""
+    """Required drug fields for save/finalize and pharmacy vetting.
+
+    Dose, frequency, and duration are a staff check. A ClaimIT-ready unparsed
+    line is enough when those fields are blank or the schedule is tricky.
+    """
     missing: List[str] = []
     if not str(med.get("medicineCode") or "").strip():
         missing.append("medicine code")
@@ -5037,12 +5115,8 @@ def _ghims_medicine_missing_fields(med: dict, prescription: dict) -> List[str]:
         missing.append("quantity")
     if not str(med.get("serviceDate") or "").strip():
         missing.append("date")
-    if not str(prescription.get("dose") or "").strip():
-        missing.append("dose")
-    if not str(prescription.get("frequency") or "").strip():
-        missing.append("frequency")
-    if not str(prescription.get("duration") or "").strip():
-        missing.append("duration")
+    if not prescription_ready_for_finalize(prescription):
+        missing.append("unparsed prescription")
     return missing
 
 
@@ -5055,7 +5129,10 @@ def _assert_ghims_medicines_complete(payload: dict, *, action: str = "saving") -
     for idx, med in enumerate(medicines):
         if not isinstance(med, dict):
             continue
-        prescription = med.get("prescription") if isinstance(med.get("prescription"), dict) else {}
+        prescription = hydrate_prescription(
+            med.get("prescription") if isinstance(med.get("prescription"), dict) else {}
+        )
+        med["prescription"] = prescription
         if not _ghims_medicine_row_has_data(med, prescription):
             continue
         missing = _ghims_medicine_missing_fields(med, prescription)
@@ -5067,7 +5144,7 @@ def _assert_ghims_medicines_complete(payload: dict, *, action: str = "saving") -
             detail=(
                 f"Cannot complete {action}: drug fields incomplete. "
                 + "; ".join(problems)
-                + ". Fill medicine code, quantity, date, dose, frequency, and duration."
+                + ". Fill medicine code, quantity, date, and the unparsed prescription. ClaimIT will report prescription format errors."
             ),
         )
 
@@ -5234,6 +5311,9 @@ def _validate_and_normalize_ghims_payload(
         if not isinstance(prescription, dict):
             raise HTTPException(status_code=400, detail=f"Invalid prescription at medicine section {idx + 1}.")
 
+        prescription = hydrate_prescription(prescription)
+        med["prescription"] = prescription
+
         if not _ghims_medicine_row_has_data(med, prescription):
             continue
 
@@ -5249,7 +5329,7 @@ def _validate_and_normalize_ghims_payload(
                     status_code=400,
                     detail=(
                         f"Medicine section {idx + 1}: missing {', '.join(missing)}. "
-                        "Please enter medicine code, quantity, date, dose, frequency, and duration before saving."
+                        "Please enter medicine code, quantity, date, and the unparsed prescription before saving. ClaimIT will report prescription format errors."
                     ),
                 )
 
@@ -5292,7 +5372,7 @@ def get_ghims_import_item(
             db.commit()
             db.refresh(item)
     _ensure_claim_vetting_columns(db)
-    payload = item.payload or {}
+    payload = _hydrate_ghims_payload_prescriptions(deepcopy(item.payload or {}))
     claim_summary = compute_claim_summary_from_ghims_payload(
         db, payload, price_cache=PriceAmountCache.build(db)
     )
