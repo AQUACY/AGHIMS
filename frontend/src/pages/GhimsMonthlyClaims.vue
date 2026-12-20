@@ -2,7 +2,7 @@
   <q-page class="hms-page">
     <HmsPageHeader
       title="GHIMS monthly claims"
-      subtitle="Pick a month. GHIMS-approved NHIS claims fall into that folder — if it does not exist yet, it is created. This is separate from XML import."
+      subtitle="Pick a month. The count is every NHIS claim on GHIMS for that month, approved and still pending. This is separate from XML import."
     >
       <template #actions>
         <HmsButton variant="ghost" size="sm" @click="$router.push('/claims')">Back</HmsButton>
@@ -33,10 +33,15 @@
       >
         <div class="month-cell__name">{{ cell.name }}</div>
         <div class="month-cell__count">
-          <template v-if="cell.ghims_count">{{ cell.ghims_count }} claims</template>
+          <template v-if="cell.ghims_count">{{ formatCount(cell.ghims_count) }} claims</template>
           <template v-else>No claims yet</template>
         </div>
-        <div class="month-cell__hint">{{ cell.label }}</div>
+        <div v-if="cell.ghims_count" class="month-cell__hint">
+          {{ formatCount(cell.approved_count) }} approved · {{ formatCount(cell.pending_count) }} pending
+          <template v-if="cell.on_admission_count"> · {{ formatCount(cell.on_admission_count) }} on admission</template>
+          <template v-if="cell.other_count"> · {{ formatCount(cell.other_count) }} other</template>
+        </div>
+        <div v-else class="month-cell__hint">{{ cell.label }}</div>
       </button>
     </div>
   </q-page>
@@ -72,11 +77,19 @@ const yearCells = computed(() => {
       name,
       label: `${name} ${calendarYear.value} claims`,
       ghims_count: Number(found?.ghims_count || 0),
+      approved_count: Number(found?.approved_count || 0),
+      pending_count: Number(found?.pending_count || 0),
+      on_admission_count: Number(found?.on_admission_count || 0),
+      other_count: Number(found?.other_count || 0),
       aghims_count: Number(found?.aghims_count || 0),
       is_current: key === currentKey,
     };
   });
 });
+
+function formatCount(n) {
+  return Number(n || 0).toLocaleString();
+}
 
 function openMonth(key) {
   $router.push(`/claims/ghims-months/${key}`);
@@ -123,7 +136,7 @@ onMounted(loadMonths);
   border-radius: 1.1rem;
   padding: 1rem 1.1rem 0.9rem;
   cursor: pointer;
-  min-height: 7.2rem;
+  min-height: 8.4rem;
 }
 .month-cell:hover { transform: translateY(-2px); }
 .month-cell--current { outline: 2px solid var(--hms-accent); }

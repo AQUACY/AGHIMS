@@ -2,12 +2,12 @@
   <q-page class="hms-page">
     <HmsPageHeader
       :title="monthTitle"
-      :subtitle="'Claims for this GHIMS month. Separate from XML import.'"
+      :subtitle="monthSubtitle"
     >
       <template #actions>
         <HmsButton variant="ghost" size="sm" @click="goBack">All months</HmsButton>
         <HmsButton variant="secondary" size="sm" :loading="syncing" @click="syncFromGhimsMonth">Sync from GHIMS</HmsButton>
-        <HmsButton v-if="isAdmin" variant="outline" size="sm" :loading="backfilling" @click="backfillFromGhimsMonth">Fetch already-approved</HmsButton>
+        <HmsButton v-if="isAdmin" variant="outline" size="sm" :loading="backfilling" @click="backfillFromGhimsMonth">Fetch full month</HmsButton>
       </template>
     </HmsPageHeader>
 
@@ -39,7 +39,7 @@
       </div>
       <section class="diag-panel batch-toolbar">
         <q-card-section class="row items-center q-gutter-md">
-          <div class="text-body2 text-grey-8">{{ currentBatch.claims?.length || 0 }} claim(s) in this import</div>
+          <div class="text-body2 text-grey-8">{{ ghimsMonthSummary }}</div>
           <div class="text-body2 text-primary">
             Showing {{ filteredClaims.length }} filtered claim(s)
           </div>
@@ -111,6 +111,16 @@
             outlined
             dense
             label="Filter by status"
+            class="col-12 col-md-3"
+          />
+          <q-select
+            v-model="ghimsModeFilter"
+            :options="ghimsModeFilterOptions"
+            emit-value
+            map-options
+            outlined
+            dense
+            label="GHIMS approval"
             class="col-12 col-md-3"
           />
           <q-btn-toggle
@@ -268,7 +278,7 @@
           />
           
         <HmsButton v-if="monthKey" variant="secondary" size="sm" @click="syncFromGhimsMonth">Sync from GHIMS</HmsButton>
-        <HmsButton v-if="monthKey" variant="outline" size="sm" @click="backfillFromGhimsMonth">Fetch already-approved</HmsButton>
+        <HmsButton v-if="monthKey" variant="outline" size="sm" @click="backfillFromGhimsMonth">Fetch full month</HmsButton>
 <q-btn
             color="secondary"
             icon="refresh"
@@ -378,6 +388,12 @@
                 <td>
                   <q-badge :color="claimStatusColor(row.status)" :label="vetStatusLabel(row.status)" />
                   <q-badge
+                    v-if="row.ghims_visit_mode"
+                    class="q-ml-xs"
+                    :color="ghimsModeColor(row)"
+                    :label="ghimsModeLabel(row)"
+                  />
+                  <q-badge
                     v-if="row.pharmacy_vetted"
                     class="q-ml-xs q-mt-xs"
                     dense
@@ -436,16 +452,16 @@
                       @click="viewImportedClaim(row)"
                     />
                     <q-btn
-                      v-if="isClaimExportable(row)"
+                      v-if="canExportClaim(row)"
                       size="sm"
                       color="teal"
                       label="Export"
                       :loading="exportingSingleItemId === row.id"
                       @click="exportSingleClaim(row)"
                     />
-                    <q-btn v-if="row.status !== 'finalized'" size="sm" color="positive" label="Finalize" :loading="statusLoadingItemId === row.id" outline @click="setClaimFinalized(row)" />
+                    <q-btn v-if="ghimsAllowsLocalVetting(row) && row.status !== 'finalized'" size="sm" color="positive" label="Finalize" :loading="statusLoadingItemId === row.id" outline @click="setClaimFinalized(row)" />
                     <q-btn
-                      v-if="row.status !== 'finalized' && row.status !== 'flagged'"
+                      v-if="ghimsAllowsLocalVetting(row) && row.status !== 'finalized' && row.status !== 'flagged'"
                       size="sm"
                       color="negative"
                       label="Flag claim"
@@ -454,7 +470,7 @@
                       @click="flagClaim(row)"
                     />
                     <q-btn v-if="row.status === 'finalized' || row.status === 'pharmacy_vetted' || row.status === 'doctor_vetted' || row.status === 'vetted' || row.status === 'flagged'" size="sm" color="warning" :label="row.status === 'flagged' ? 'Mark draft' : 'Revert'" :loading="statusLoadingItemId === row.id" outline @click="revertClaim(row)" />
-                    <q-checkbox v-if="isClaimExportable(row)" :model-value="selectedItemIds.includes(row.id)" label="Export" @update:model-value="toggleExport(row.id, $event)" />
+                    <q-checkbox v-if="canExportClaim(row)" :model-value="selectedItemIds.includes(row.id)" label="Export" @update:model-value="toggleExport(row.id, $event)" />
                   </div>
                 </td>
               </tr>
@@ -739,6 +755,7 @@ const attendanceFilter = ref('all');
 const specialtyFilter = ref('all');
 const serviceTypeFilter = ref('all');
 const statusFilter = ref('all');
+const ghimsModeFilter = ref('all');
 const ownerFilter = ref('all');
 const pharmacyVettedByFilter = ref('all');
 const doctorVettedByFilter = ref('all');
@@ -766,7 +783,79 @@ const statusFilterOptions = [
   { label: 'Pharmacy + doctor vetted', value: 'vetted' },
   { label: 'Finalized', value: 'finalized' },
   { label: 'Merged', value: 'merged' },
+  { label: 'Pending on GHIMS', value: 'ghims_pending' },
+  { label: 'On admission on GHIMS', value: 'ghims_on_admission' },
 ];
+const ghimsModeFilterOptions = [
+  { label: 'All on GHIMS', value: 'all' },
+  { label: 'Approved', value: 'approved' },
+  { label: 'Pending', value: 'pending' },
+  { label: 'On admission', value: 'on_admission' },
+];
+
+function ghimsModeKind(row) {
+  const code = String(row?.ghims_visit_mode || '').trim().toUpperCase();
+  if (!code || code === 'V002') return 'approved';
+  if (code === 'V001') return 'pending';
+  if (code === 'V006') return 'on_admission';
+  return 'other';
+}
+
+function ghimsModeLabel(row) {
+  const kind = ghimsModeKind(row);
+  if (kind === 'approved') return 'GHIMS approved';
+  if (kind === 'pending') return 'GHIMS pending';
+  if (kind === 'on_admission') return 'GHIMS on admission';
+  return `GHIMS ${row?.ghims_visit_mode || 'other'}`;
+}
+
+function ghimsModeColor(row) {
+  const kind = ghimsModeKind(row);
+  if (kind === 'approved') return 'positive';
+  if (kind === 'pending') return 'warning';
+  if (kind === 'on_admission') return 'blue-grey';
+  return 'grey';
+}
+
+function ghimsAllowsLocalVetting(row) {
+  const code = String(row?.ghims_visit_mode || '').trim().toUpperCase();
+  return !code || code === 'V002';
+}
+
+function canExportClaim(row) {
+  return ghimsAllowsLocalVetting(row) && isClaimExportable(row);
+}
+
+function countGhimsModes(rows) {
+  const counts = { total: 0, approved: 0, pending: 0, onAdmission: 0, other: 0 };
+  for (const row of rows || []) {
+    counts.total += 1;
+    const kind = ghimsModeKind(row);
+    if (kind === 'approved') counts.approved += 1;
+    else if (kind === 'pending') counts.pending += 1;
+    else if (kind === 'on_admission') counts.onAdmission += 1;
+    else counts.other += 1;
+  }
+  return counts;
+}
+
+const ghimsMonthSummary = computed(() => {
+  const counts = countGhimsModes(currentBatch.value?.claims || []);
+  if (!counts.total) return 'No claims in this month yet';
+  const parts = [
+    `${counts.total.toLocaleString()} claims`,
+    `${counts.approved.toLocaleString()} approved`,
+    `${counts.pending.toLocaleString()} pending`,
+  ];
+  if (counts.onAdmission) parts.push(`${counts.onAdmission.toLocaleString()} on admission`);
+  if (counts.other) parts.push(`${counts.other.toLocaleString()} other`);
+  return parts.join(' · ');
+});
+const monthSubtitle = computed(() => {
+  const rows = currentBatch.value?.claims || [];
+  if (!rows.length) return 'Every NHIS claim GHIMS has for this month, approved and still pending.';
+  return ghimsMonthSummary.value;
+});
 const ageGroupFilterOptions = [
   { label: 'All', value: 'all' },
   { label: 'Kids (0-11)', value: 'kids' },
@@ -1179,6 +1268,7 @@ const filteredClaims = computed(() => {
       const month = String(r.visit_start_date || '').trim().slice(0, 7);
       if (!member || !month || !duplicateMemberMonths.has(`${member}|${month}`)) return false;
     }
+    if (ghimsModeFilter.value !== 'all' && ghimsModeKind(r) !== ghimsModeFilter.value) return false;
     if (statusFilter.value !== 'all') {
       const sf = statusFilter.value;
       if (sf === 'pharmacy_vetted') {
@@ -1309,7 +1399,7 @@ const batchUnassignedCount = computed(() =>
 
 const allExportableSelected = computed(() => {
   const ids = (currentBatch.value?.claims || [])
-    .filter((r) => isClaimExportable(r))
+    .filter((r) => canExportClaim(r))
     .map((r) => Number(r.id));
   if (!ids.length) return false;
   return ids.every((id) => selectedItemIds.value.includes(id));
@@ -1406,7 +1496,7 @@ function goBack() {
 }
 
 function syncSelectedExports() {
-  selectedItemIds.value = (currentBatch.value?.claims || []).filter((r) => isClaimExportable(r)).map((r) => r.id);
+  selectedItemIds.value = (currentBatch.value?.claims || []).filter((r) => canExportClaim(r)).map((r) => r.id);
 }
 
 function toggleBulkSelected(itemId, checked) {
@@ -1807,7 +1897,7 @@ function toggleExport(itemId, checked) {
 
 function toggleSelectAllExportable(checked) {
   const exportableIds = (currentBatch.value?.claims || [])
-    .filter((r) => isClaimExportable(r))
+    .filter((r) => canExportClaim(r))
     .map((r) => Number(r.id));
   if (checked) {
     const merged = new Set([...(selectedItemIds.value || []), ...exportableIds]);
@@ -1926,6 +2016,7 @@ function persistFilterState() {
         attendanceFilter: attendanceFilter.value,
         specialtyFilter: specialtyFilter.value,
         statusFilter: statusFilter.value,
+        ghimsModeFilter: ghimsModeFilter.value,
         ownershipCategory: ownershipCategory.value,
         ownerFilter: ownerFilter.value,
         pharmacyVettedByFilter: pharmacyVettedByFilter.value,
@@ -1952,6 +2043,7 @@ function restoreFilterState() {
     attendanceFilter.value = s.attendanceFilter || 'all';
     specialtyFilter.value = s.specialtyFilter || 'all';
     statusFilter.value = s.statusFilter || 'all';
+    ghimsModeFilter.value = s.ghimsModeFilter || 'all';
     ownershipCategory.value = s.ownershipCategory === 'pharmacy' ? 'pharmacy' : 'doctor';
     ownerFilter.value = s.ownerFilter || 'all';
     pharmacyVettedByFilter.value = s.pharmacyVettedByFilter || 'all';
@@ -1970,6 +2062,7 @@ function clearAllFilters() {
   attendanceFilter.value = 'all';
   specialtyFilter.value = 'all';
   statusFilter.value = 'all';
+  ghimsModeFilter.value = 'all';
   ownerFilter.value = 'all';
   pharmacyVettedByFilter.value = 'all';
   doctorVettedByFilter.value = 'all';
@@ -1978,7 +2071,7 @@ function clearAllFilters() {
   likelyDuplicatesOnly.value = false;
 }
 
-watch([searchText, serviceTypeFilter, ageGroupFilter, attendanceFilter, specialtyFilter, statusFilter, ownerFilter, pharmacyVettedByFilter, doctorVettedByFilter, ownershipCategory, missingSectionsOnly, ghanaCardMemberOnly, likelyDuplicatesOnly, rowsPerPage, filtersLocked], () => {
+watch([searchText, serviceTypeFilter, ageGroupFilter, attendanceFilter, specialtyFilter, statusFilter, ghimsModeFilter, ownerFilter, pharmacyVettedByFilter, doctorVettedByFilter, ownershipCategory, missingSectionsOnly, ghanaCardMemberOnly, likelyDuplicatesOnly, rowsPerPage, filtersLocked], () => {
   currentPage.value = 1;
   persistFilterState();
 });
@@ -2018,7 +2111,14 @@ async function syncFromGhimsMonth() {
   try {
     const res = await claimsAPI.syncGhimsMonth(monthKey.value)
     const d = res.data || {}
-    $q.notify({ type: 'positive', message: d.created ? `Pulled ${d.created} new claim(s) into this month.` : 'Month synced from GHIMS.', position: 'top' })
+    const summary = [
+      `${Number(d.ghims_count || 0).toLocaleString()} on GHIMS`,
+      `${Number(d.approved_count || 0).toLocaleString()} approved`,
+      `${Number(d.pending_count || 0).toLocaleString()} pending`,
+    ];
+    if (d.on_admission_count) summary.push(`${Number(d.on_admission_count).toLocaleString()} on admission`);
+    const pulled = d.created ? `Pulled ${d.created} new claim(s). ` : '';
+    $q.notify({ type: 'positive', message: `${pulled}${summary.join(' · ')}`, position: 'top' })
     const bid = d.batch_id || viewingBatchId.value
     if (bid) await openBatch(bid)
   } catch (e) {
@@ -2033,7 +2133,7 @@ async function backfillFromGhimsMonth() {
   try {
     const res = await claimsAPI.backfillGhimsMonth(monthKey.value)
     const d = res.data || {}
-    $q.notify({ type: 'positive', message: `Fetched ${d.created || 0} approved claim(s).`, position: 'top' })
+    $q.notify({ type: 'positive', message: `Fetched ${Number(d.ghims_count || d.created || 0).toLocaleString()} claim(s) from GHIMS (${Number(d.approved_count || 0).toLocaleString()} approved, ${Number(d.pending_count || 0).toLocaleString()} pending).`, position: 'top' })
     const bid = d.batch_id || viewingBatchId.value
     if (bid) await openBatch(bid)
   } catch (e) {

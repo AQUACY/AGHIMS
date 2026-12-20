@@ -416,7 +416,7 @@
                 v-if="err.ghims_import_item_id"
                 variant="secondary"
                 size="sm"
-                @click="editGhimsImportItem(err.ghims_import_item_id)"
+                @click="editGhimsImportItem(err)"
               >
                 Fix in GHIMS import
               </HmsButton>
@@ -469,6 +469,27 @@
         />
       </div>
     </template>
+
+    <q-dialog v-model="fixModalOpen" maximized persistent class="ce-fix-dialog">
+      <q-card class="ce-fix-shell">
+        <q-bar class="ce-fix-bar">
+          <div class="ce-fix-bar__title">Fix in GHIMS import</div>
+          <q-space />
+          <q-btn dense flat icon="close" aria-label="Close claim editor" @click="closeFixModal" />
+        </q-bar>
+        <div class="ce-fix-body">
+          <GhimsImportedClaimEdit
+            v-if="fixModalOpen && fixItemId"
+            :key="fixItemId"
+            embedded
+            :embedded-item-id="fixItemId"
+            @close="closeFixModal"
+            @finalized="onFixFinalized"
+            @item-changed="onFixItemChanged"
+          />
+        </div>
+      </q-card>
+    </q-dialog>
   </q-page>
 </template>
 
@@ -484,6 +505,7 @@ import { isClaimExportable, statusLabel } from '../utils/claimVetting';
 import { parseExportErrorDetail, exportErrorMessage } from '../utils/exportErrorDetail';
 import HmsPageHeader from '../components/ui/HmsPageHeader.vue';
 import HmsButton from '../components/ui/HmsButton.vue';
+import GhimsImportedClaimEdit from './GhimsImportedClaimEdit.vue';
 
 const STORAGE_KEY = 'claimit_batch_selections';
 
@@ -511,6 +533,9 @@ const paginationPage = ref(1);
 const completingErrorId = ref(null);
 const uploadGhimsBatchId = ref(null);
 const uploadMainHmsOnly = ref(false);
+const fixModalOpen = ref(false);
+const fixItemId = ref(null);
+const fixErrorRow = ref(null);
 
 const ghimsBatches = ref([]);
 const ghimsBatchesLoading = ref(false);
@@ -772,6 +797,9 @@ async function uploadReport() {
     } else if (data.ghims_match_reason === 'none' && (data.error_count || 0) > 0) {
       extra = ' No GHIMS batch matched; pick the batch next time or check claim IDs.';
     }
+    if (data.reopened_error_claims) {
+      extra += ` Reopened ${data.reopened_error_claims} finalized claim(s) with errors to draft.`;
+    }
     $q.notify({
       type: 'positive',
       message: `Report uploaded. ${data.error_count} claim(s) with errors/warnings.${extra}`,
@@ -815,15 +843,132 @@ function editClaim(claimId) {
   window.open(route.href, '_blank');
 }
 
-function editGhimsImportItem(itemId) {
+function isWarningOnly(err) {
+  return String(err?.outcome || '').trim().toUpperCase() === 'WARNING';
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function warningFixMessage(err) {
+  const lines = (err?.error_messages || []).map((msg) => String(msg || '').trim()).filter(Boolean);
+  const body = lines.length
+    ? lines.map((msg) => escapeHtml(msg)).join('<br>')
+    : 'ClaimIT returned a warning for this claim.';
+  return `This claim has no errors, but it has warnings:<br><br>${body}<br><br>Reopen this claim for editing?`;
+}
+
+async function reopenGhimsItemIfFinalized(err) {
+  const itemId = err?.ghims_import_item_id;
+  if (!itemId) return;
+  const status = String(err.ghims_import_item_status || '').trim().toLowerCase();
+  if (status !== 'finalized') return;
+  await claimsAPI.reopenGhimsImportItem(itemId);
+  err.ghims_import_item_status = 'draft';
+  if (viewingBatchId.value != null) {
+    const res = await claimsAPI.getClaimitBatch(viewingBatchId.value);
+    currentBatch.value = res.data;
+    batchErrors.value = res.data?.errors || [];
+    const refreshed = (batchErrors.value || []).find((row) => row.id === err.id);
+    if (refreshed) Object.assign(err, refreshed);
+  }
+}
+
+function openFixModal(err) {
+  const itemId = err?.ghims_import_item_id;
   if (!itemId) return;
   setGhimsNavIds(
     (filteredErrors.value || [])
       .map((e) => e.ghims_import_item_id)
       .filter(Boolean)
   );
-  const route = $router.resolve({ path: `/claims/ghims-import/item/${itemId}` });
-  window.open(route.href, '_blank');
+  fixErrorRow.value = err;
+  fixItemId.value = itemId;
+  fixModalOpen.value = true;
+}
+
+function closeFixModal() {
+  fixModalOpen.value = false;
+  fixItemId.value = null;
+  fixErrorRow.value = null;
+}
+
+function onFixItemChanged(itemId) {
+  const id = Number(itemId);
+  if (!id) return;
+  fixItemId.value = id;
+  const match = (batchErrors.value || []).find((row) => Number(row.ghims_import_item_id) === id);
+  if (match) fixErrorRow.value = match;
+}
+
+async function onFixFinalized() {
+  const err = fixErrorRow.value;
+  const batchId = viewingBatchId.value;
+  const itemId = fixItemId.value;
+  closeFixModal();
+  if (batchId == null) return;
+  try {
+    const res = await claimsAPI.getClaimitBatch(batchId);
+    currentBatch.value = res.data;
+    batchErrors.value = res.data?.errors || [];
+    const updated = (batchErrors.value || []).find((row) => row.id === err?.id)
+      || (batchErrors.value || []).find((row) => Number(row.ghims_import_item_id) === Number(itemId));
+    if (updated && !updated.completed_at && rowIsExportReady(updated)) {
+      await claimsAPI.setClaimitErrorComplete(batchId, updated.id, true);
+      const refreshed = await claimsAPI.getClaimitBatch(batchId);
+      currentBatch.value = refreshed.data;
+      batchErrors.value = refreshed.data?.errors || [];
+      $q.notify({
+        type: 'positive',
+        message: `${updated.claim_claim_id} finalized and marked completed.`,
+      });
+      return;
+    }
+    $q.notify({ type: 'positive', message: 'Imported claim saved and finalized.' });
+  } catch (e) {
+    $q.notify({
+      type: 'negative',
+      message: e.response?.data?.detail || 'Claim finalized, but the error row could not be marked completed.',
+    });
+  }
+}
+
+async function editGhimsImportItem(err) {
+  if (!err?.ghims_import_item_id) return;
+  if (isWarningOnly(err)) {
+    $q.dialog({
+      title: 'This claim has warnings, not errors',
+      message: warningFixMessage(err),
+      html: true,
+      persistent: true,
+      cancel: { label: 'No', flat: true },
+      ok: { label: 'Yes, reopen for editing', color: 'primary' },
+    }).onOk(async () => {
+      try {
+        await reopenGhimsItemIfFinalized(err);
+        openFixModal(err);
+      } catch (e) {
+        $q.notify({
+          type: 'negative',
+          message: e.response?.data?.detail || 'Could not reopen this claim for editing.',
+        });
+      }
+    });
+    return;
+  }
+  try {
+    await reopenGhimsItemIfFinalized(err);
+    openFixModal(err);
+  } catch (e) {
+    $q.notify({
+      type: 'negative',
+      message: e.response?.data?.detail || 'Could not open this claim for editing.',
+    });
+  }
 }
 
 async function toggleCompleted(err) {
@@ -1558,5 +1703,27 @@ onMounted(async () => {
   display: flex;
   justify-content: center;
   padding: 0.5rem 0 1rem;
+}
+
+.ce-fix-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--hms-page-bg, #f8fafc);
+}
+
+.ce-fix-bar {
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+.ce-fix-bar__title {
+  font-weight: 650;
+}
+
+.ce-fix-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 </style>

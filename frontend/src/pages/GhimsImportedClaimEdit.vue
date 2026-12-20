@@ -1,5 +1,12 @@
 <template>
-<q-page class="hms-page claim-edit-page" :class="{ 'revert-bar-visible': !loading && (status === 'finalized' || status === 'merged') }">
+<component
+  :is="embedded ? 'div' : QPage"
+  class="hms-page claim-edit-page"
+  :class="{
+    'revert-bar-visible': !loading && (status === 'finalized' || status === 'merged'),
+    'claim-edit-page--embedded': embedded,
+  }"
+>
     <HmsPageHeader :title="(status === 'finalized' || status === 'merged') ? 'View imported claim' : 'Edit imported claim'">
       <template #actions>
         <div v-if="claimNav.hasNav" class="row items-center no-wrap q-gutter-xs claim-nav-controls">
@@ -26,7 +33,7 @@
           />
         </div>
 
-        <HmsButton variant="ghost" size="sm" @click="$router.back()">Back</HmsButton>
+        <HmsButton variant="ghost" size="sm" @click="goBackFromClaim">{{ embedded ? 'Close' : 'Back' }}</HmsButton>
 
 </template>
     </HmsPageHeader>
@@ -641,7 +648,7 @@
             v-for="(m, i) in payload.medicines"
             :key="`med-${i}`"
             class="row q-col-gutter-sm q-mb-sm medicine-section-row"
-            :class="claimLineSectionClass(m) || undefined"
+            :class="[claimLineSectionClass(m), isTrickyMedicine(m) ? 'medicine-tricky-prescription-section' : ''].filter(Boolean)"
           >
             <div class="col-12 row items-center q-gutter-xs">
               <div class="text-caption text-grey-7 text-weight-medium">Medicine Section {{ i + 1 }}</div>
@@ -662,6 +669,15 @@
                 text-color="amber-10"
                 icon="event_busy"
                 label="Outside service span (after Get CCC)"
+              />
+              <q-chip
+                v-if="isTrickyMedicine(m)"
+                dense
+                size="sm"
+                color="amber-2"
+                text-color="amber-10"
+                icon="info"
+                label="Exception prescription — ClaimIT reads Unparsed"
               />
             </div>
             <q-select
@@ -690,6 +706,7 @@
               filled
               dense
               class="col-12 col-md-2"
+              :hint="isTrickyMedicine(m) ? 'Leave blank if the schedule is tricky' : 'Check field'"
               @update:model-value="() => syncPrescriptionUnparsed(m)"
             />
             <q-input
@@ -698,6 +715,7 @@
               filled
               dense
               class="col-12 col-md-2"
+              :hint="isTrickyMedicine(m) ? 'Leave blank if the schedule is tricky' : 'Check field'"
               @update:model-value="() => syncPrescriptionUnparsed(m)"
             />
             <q-input
@@ -706,12 +724,20 @@
               filled
               dense
               class="col-12 col-md-2"
-              hint="Type number, then space / Tab / leave field for “days”"
+              :hint="isTrickyMedicine(m) ? 'Leave blank if the schedule is tricky' : 'Type number, then space / Tab / leave field for “days”'"
               @update:model-value="() => onDurationInput(m)"
               @blur="() => onDurationCommit(m)"
               @keydown.tab="() => onDurationCommit(m)"
             />
-            <q-input v-model="m.prescription.unparsed" label="Unparsed" filled dense class="col-12 col-md-10" />
+            <q-input
+              v-model="m.prescription.unparsed"
+              label="Unparsed"
+              filled
+              dense
+              class="col-12 col-md-10"
+              hint="ClaimIT reads this free text. Dose does not have to be a number."
+              @blur="() => applyUnparsedPrescriptionFields(m)"
+            />
             <q-btn
               v-if="status !== 'finalized' && status !== 'merged'"
               flat
@@ -1133,13 +1159,30 @@
   
       
     
-    <q-dialog v-model="ghimsCompareOpen" persistent>
-      <q-card class="ghims-compare-shell">
-        <header class="ghims-compare-head">
+    <q-dialog
+      v-model="ghimsCompareOpen"
+      persistent
+      :maximized="ghimsCompareMaximized"
+      :seamless="ghimsCompareMinimized"
+      class="ghims-compare-dialog"
+      @hide="onGhimsCompareHide"
+    >
+      <q-card
+        class="ghims-compare-shell"
+        :class="{
+          'is-maximized': ghimsCompareMaximized,
+          'is-minimized': ghimsCompareMinimized,
+        }"
+        :style="ghimsCompareShellStyle"
+      >
+        <header
+          class="ghims-compare-head"
+          @dblclick="toggleGhimsCompareMaximize"
+        >
           <div>
             <div class="ghims-compare-kicker">Government GHIMS</div>
             <div class="ghims-compare-title">Live clinical compare</div>
-            <div class="ghims-compare-meta">
+            <div v-if="!ghimsCompareMinimized" class="ghims-compare-meta">
               <span class="mono">{{ ghimsCompare?.visitation_id || payload.claimID }}</span>
               <span v-if="ghimsCompare?.hospital_rec_no">Rec {{ ghimsCompare.hospital_rec_no }}</span>
               <button
@@ -1153,10 +1196,35 @@
               </button>
             </div>
           </div>
-          <q-btn icon="close" flat round dense v-close-popup />
+          <div class="ghims-compare-window-actions">
+            <q-btn
+              :icon="ghimsCompareMinimized ? 'web_asset' : 'remove'"
+              flat
+              round
+              dense
+              :aria-label="ghimsCompareMinimized ? 'Restore compare window' : 'Minimize compare window'"
+              @click="toggleGhimsCompareMinimize"
+            >
+              <q-tooltip>{{ ghimsCompareMinimized ? 'Restore' : 'Minimize' }}</q-tooltip>
+            </q-btn>
+            <q-btn
+              :icon="ghimsCompareMaximized ? 'filter_none' : 'crop_square'"
+              flat
+              round
+              dense
+              :disable="ghimsCompareMinimized"
+              :aria-label="ghimsCompareMaximized ? 'Restore compare window size' : 'Maximize compare window'"
+              @click="toggleGhimsCompareMaximize"
+            >
+              <q-tooltip>{{ ghimsCompareMaximized ? 'Restore size' : 'Maximize' }}</q-tooltip>
+            </q-btn>
+            <q-btn icon="close" flat round dense aria-label="Close compare window" v-close-popup>
+              <q-tooltip>Close</q-tooltip>
+            </q-btn>
+          </div>
         </header>
 
-        <q-card-section class="ghims-compare-body">
+        <q-card-section v-show="!ghimsCompareMinimized" class="ghims-compare-body">
           <q-banner v-if="ghimsCompareError" class="bg-negative text-white q-mb-md" rounded>{{ ghimsCompareError }}</q-banner>
           <div v-else-if="ghimsCompareLoading" class="text-grey-7 q-pa-lg">Loading from GHIMS…</div>
 
@@ -1273,19 +1341,30 @@
           </div>
 
         </q-card-section>
+
+        <template v-if="!ghimsCompareMaximized && !ghimsCompareMinimized">
+          <div class="ghims-compare-resize ghims-compare-resize--n" @mousedown.prevent="startGhimsCompareResize('n', $event)" />
+          <div class="ghims-compare-resize ghims-compare-resize--s" @mousedown.prevent="startGhimsCompareResize('s', $event)" />
+          <div class="ghims-compare-resize ghims-compare-resize--e" @mousedown.prevent="startGhimsCompareResize('e', $event)" />
+          <div class="ghims-compare-resize ghims-compare-resize--w" @mousedown.prevent="startGhimsCompareResize('w', $event)" />
+          <div class="ghims-compare-resize ghims-compare-resize--ne" @mousedown.prevent="startGhimsCompareResize('ne', $event)" />
+          <div class="ghims-compare-resize ghims-compare-resize--nw" @mousedown.prevent="startGhimsCompareResize('nw', $event)" />
+          <div class="ghims-compare-resize ghims-compare-resize--se" @mousedown.prevent="startGhimsCompareResize('se', $event)" />
+          <div class="ghims-compare-resize ghims-compare-resize--sw" @mousedown.prevent="startGhimsCompareResize('sw', $event)" />
+        </template>
       </q-card>
     </q-dialog>
 
-</q-page>
+</component>
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, nextTick } from 'vue';
+import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue';
 import HmsPageHeader from '../components/ui/HmsPageHeader.vue';
 import HmsButton from '../components/ui/HmsButton.vue';
 import AiClaimVettingPanel from '../components/claims/AiClaimVettingPanel.vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useQuasar } from 'quasar';
+import { QPage, useQuasar } from 'quasar';
 import { claimsAPI, priceListAPI } from '../services/api';
 import { useAuthStore } from '../stores/auth';
 import {
@@ -1313,6 +1392,18 @@ import {
 } from '../utils/claimMedicineCoverage';
 import { getGhimsNavPosition } from '../utils/claimNav';
 import { sortClaimMedicinesByDateAsc } from '../utils/claimMedicineSort';
+import {
+  hydratePrescription,
+  isTrickyMedicine,
+  parseUnparsedPrescription,
+  prescriptionReadyForFinalize,
+} from '../utils/ghimsPrescription';
+
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+  embeddedItemId: { type: [Number, String], default: null },
+});
+const emit = defineEmits(['close', 'finalized', 'item-changed']);
 
 const route = useRoute();
 const $router = useRouter();
@@ -1562,7 +1653,7 @@ const saveTemplateForm = ref({ name: '', match_keywords: '', is_shared: true });
 const status = ref('draft');
 const flagComment = ref('');
 const principalDiagnosisIndex = ref(-1);
-const itemId = ref(Number(route.params.itemId));
+const itemId = ref(Number(props.embedded ? props.embeddedItemId : route.params.itemId));
 const diagnosisSearchOptions = ref([]);
 const investigationSearchOptions = ref([]);
 
@@ -1594,6 +1685,129 @@ const ghimsCompareLoading = ref(false);
 const ghimsCompareError = ref('');
 const ghimsCompare = ref(null);
 const ghimsAddingKey = ref('');
+const COMPARE_WINDOW_KEY = 'ghims_compare_window';
+const COMPARE_MIN_W = 420;
+const COMPARE_MIN_H = 280;
+const ghimsCompareMaximized = ref(false);
+const ghimsCompareMinimized = ref(false);
+let ghimsCompareResize = null;
+
+function clampGhimsCompareSize(width, height) {
+  const maxW = Math.max(COMPARE_MIN_W, window.innerWidth - 16);
+  const maxH = Math.max(COMPARE_MIN_H, window.innerHeight - 16);
+  return {
+    w: Math.min(maxW, Math.max(COMPARE_MIN_W, Math.round(width))),
+    h: Math.min(maxH, Math.max(COMPARE_MIN_H, Math.round(height))),
+  };
+}
+
+function defaultGhimsCompareSize() {
+  return clampGhimsCompareSize(window.innerWidth * 0.92, window.innerHeight * 0.88);
+}
+
+function readGhimsCompareSize() {
+  try {
+    const raw = localStorage.getItem(COMPARE_WINDOW_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.w && parsed.h) return clampGhimsCompareSize(parsed.w, parsed.h);
+    }
+  } catch {
+    /* ignore bad saved size */
+  }
+  return typeof window === 'undefined' ? { w: 1180, h: 760 } : defaultGhimsCompareSize();
+}
+
+const ghimsCompareSize = ref(readGhimsCompareSize());
+
+function persistGhimsCompareSize() {
+  try {
+    localStorage.setItem(COMPARE_WINDOW_KEY, JSON.stringify(ghimsCompareSize.value));
+  } catch {
+    /* ignore quota */
+  }
+}
+
+const ghimsCompareShellStyle = computed(() => {
+  if (ghimsCompareMaximized.value) {
+    return { width: '100%', height: '100%', maxHeight: '100%' };
+  }
+  if (ghimsCompareMinimized.value) {
+    return { width: 'min(420px, 92vw)', height: 'auto', maxHeight: 'none' };
+  }
+  return {
+    width: `${ghimsCompareSize.value.w}px`,
+    height: `${ghimsCompareSize.value.h}px`,
+    maxHeight: 'none',
+  };
+});
+
+function toggleGhimsCompareMinimize() {
+  if (ghimsCompareMinimized.value) {
+    ghimsCompareMinimized.value = false;
+    return;
+  }
+  ghimsCompareMinimized.value = true;
+  ghimsCompareMaximized.value = false;
+}
+
+function toggleGhimsCompareMaximize() {
+  if (ghimsCompareMinimized.value) {
+    ghimsCompareMinimized.value = false;
+    ghimsCompareMaximized.value = true;
+    return;
+  }
+  ghimsCompareMaximized.value = !ghimsCompareMaximized.value;
+}
+
+function onGhimsCompareHide() {
+  stopGhimsCompareResize();
+  ghimsCompareMinimized.value = false;
+  ghimsCompareMaximized.value = false;
+}
+
+function startGhimsCompareResize(edge, event) {
+  if (ghimsCompareMaximized.value || ghimsCompareMinimized.value) return;
+  ghimsCompareResize = {
+    edge,
+    startX: event.clientX,
+    startY: event.clientY,
+    startW: ghimsCompareSize.value.w,
+    startH: ghimsCompareSize.value.h,
+  };
+  window.addEventListener('mousemove', onGhimsCompareResizeMove);
+  window.addEventListener('mouseup', stopGhimsCompareResize);
+}
+
+function onGhimsCompareResizeMove(event) {
+  if (!ghimsCompareResize) return;
+  const dx = event.clientX - ghimsCompareResize.startX;
+  const dy = event.clientY - ghimsCompareResize.startY;
+  let nextW = ghimsCompareResize.startW;
+  let nextH = ghimsCompareResize.startH;
+  const edge = ghimsCompareResize.edge;
+  if (edge.includes('e')) nextW = ghimsCompareResize.startW + dx;
+  if (edge.includes('w')) nextW = ghimsCompareResize.startW - dx;
+  if (edge.includes('s')) nextH = ghimsCompareResize.startH + dy;
+  if (edge.includes('n')) nextH = ghimsCompareResize.startH - dy;
+  ghimsCompareSize.value = clampGhimsCompareSize(nextW, nextH);
+}
+
+function stopGhimsCompareResize() {
+  if (!ghimsCompareResize) {
+    window.removeEventListener('mousemove', onGhimsCompareResizeMove);
+    window.removeEventListener('mouseup', stopGhimsCompareResize);
+    return;
+  }
+  ghimsCompareResize = null;
+  window.removeEventListener('mousemove', onGhimsCompareResizeMove);
+  window.removeEventListener('mouseup', stopGhimsCompareResize);
+  persistGhimsCompareSize();
+}
+
+onBeforeUnmount(() => {
+  stopGhimsCompareResize();
+});
 
 const ghimsCompareSections = computed(() => {
   const gaps = ghimsCompare.value?.gaps || {};
@@ -1625,8 +1839,22 @@ const ghimsInitials = computed(() => {
   return `${bits[0][0] || ''}${bits[bits.length - 1][0] || ''}`.toUpperCase();
 });
 
+function goBackFromClaim() {
+  if (props.embedded) {
+    emit('close');
+    return;
+  }
+  $router.back();
+}
+
 function goToAdjacentClaim(targetId) {
   if (!targetId || loading.value) return;
+  if (props.embedded) {
+    itemId.value = Number(targetId);
+    emit('item-changed', itemId.value);
+    load();
+    return;
+  }
   $router.push({ path: `/claims/ghims-import/item/${targetId}` });
 }
 
@@ -2728,18 +2956,9 @@ function validateCoveredMedicinesOrThrow(source) {
 }
 
 function parsePrescriptionUnparsed(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-  const compact = raw.replace(/\s+/g, ' ');
-  const m = compact.match(
-    /^\s*([^,]+?)\s*,\s*([^x×]+?)\s*(?:[x×]\s*|\bfor\s+)?(\d+(?:\.\d+)?\s*(?:day|days|week|weeks|month|months|hour|hours|hr|hrs)\b)?\s*$/i
-  );
-  if (!m) return null;
-  return {
-    dose: (m[1] || '').trim(),
-    frequency: (m[2] || '').trim(),
-    duration: (m[3] || '').trim(),
-  };
+  const parsed = parseUnparsedPrescription(text);
+  if (!parsed?.ready && !parsed?.dose) return null;
+  return parsed;
 }
 
 function buildUnparsedFromPrescription(prescription, { commitDuration = true } = {}) {
@@ -2761,6 +2980,11 @@ function syncPrescriptionUnparsed(med) {
   }
   med.prescription.dose = normalizeDose(med.prescription.dose);
   med.prescription.duration = normalizeDuration(med.prescription.duration, { commit: true });
+  const dose = String(med.prescription.dose || '').trim();
+  const frequency = String(med.prescription.frequency || '').trim();
+  const duration = String(med.prescription.duration || '').trim();
+  // Tricky ClaimIT lines keep Unparsed when the check fields are blank.
+  if (!dose && !frequency && !duration) return;
   med.prescription.unparsed = buildUnparsedFromPrescription(med.prescription, { commitDuration: true });
 }
 
@@ -2775,6 +2999,10 @@ function onDurationInput(med) {
   if (/^\s*\d+(?:\.\d+)?\s+$/.test(raw)) {
     med.prescription.duration = normalizeDuration(raw, { commit: true });
   }
+  const dose = String(med.prescription.dose || '').trim();
+  const frequency = String(med.prescription.frequency || '').trim();
+  const duration = String(med.prescription.duration || '').trim();
+  if (!dose && !frequency && !duration) return;
   med.prescription.unparsed = buildUnparsedFromPrescription(med.prescription, { commitDuration: false });
 }
 
@@ -2840,9 +3068,7 @@ function validateMedicineFields(medicines) {
     if (!String(med?.medicineCode || '').trim()) missing.push('medicine code');
     if (!String(med?.dispensedQty || '').trim()) missing.push('quantity');
     if (!String(med?.serviceDate || '').trim()) missing.push('date');
-    if (!String(med?.prescription?.dose || '').trim()) missing.push('dose');
-    if (!String(med?.prescription?.frequency || '').trim()) missing.push('frequency');
-    if (!String(med?.prescription?.duration || '').trim()) missing.push('duration');
+    if (!prescriptionReadyForFinalize(med?.prescription)) missing.push('unparsed prescription');
     if (missing.length) problems.push({ section: index + 1, missing });
   });
   return problems;
@@ -2860,7 +3086,7 @@ function formatMedicineFieldProblems(problems, action = 'saving') {
   const parts = problems.map((p) => `section ${p.section} missing ${p.missing.join(', ')}`);
   return (
     `Cannot complete ${action}: drug fields incomplete. ${parts.join('; ')}. `
-    + 'Fill medicine code, quantity, date, dose, frequency, and duration.'
+    + 'Fill medicine code, quantity, date, and the unparsed prescription. ClaimIT will report prescription format errors.'
   );
 }
 
@@ -2926,12 +3152,12 @@ function applyUnparsedPrescriptionFields(med) {
   if (!med.prescription || typeof med.prescription !== 'object') {
     med.prescription = { dose: '', frequency: '', duration: '', unparsed: '' };
   }
-  const parsed = parsePrescriptionUnparsed(med.prescription.unparsed);
-  if (!parsed) return;
-  if (!String(med.prescription.dose || '').trim()) med.prescription.dose = parsed.dose;
-  if (!String(med.prescription.frequency || '').trim()) med.prescription.frequency = parsed.frequency;
-  if (!String(med.prescription.duration || '').trim()) med.prescription.duration = parsed.duration;
-  syncPrescriptionUnparsed(med);
+  med.prescription = hydratePrescription(med.prescription);
+  if (med.prescription.tricky) return;
+  if (med.prescription.dose) med.prescription.dose = normalizeDose(med.prescription.dose);
+  if (med.prescription.duration) {
+    med.prescription.duration = normalizeDuration(med.prescription.duration, { commit: true });
+  }
 }
 
 async function resolveServiceNames() {
@@ -3119,6 +3345,12 @@ const ghimsMergeLoading = ref(false);
 const mergeKeepDatesFrom = ref('target');
 
 function goToGhimsItem(id) {
+  if (props.embedded) {
+    itemId.value = Number(id);
+    emit('item-changed', itemId.value);
+    load();
+    return;
+  }
   $router.push({ path: `/claims/ghims-import/item/${id}` });
 }
 
@@ -3439,6 +3671,7 @@ watch(ghimsRecordFilter, (value) => {
 });
 
 async function openGhimsLiveCompare() {
+  ghimsCompareMinimized.value = false;
   ghimsCompareOpen.value = true;
   ghimsCompareLoading.value = true;
   ghimsCompareError.value = '';
@@ -3683,6 +3916,7 @@ async function saveAndFinalize() {
     }
     $q.notify({ type: 'positive', message: 'Imported claim saved and finalized' });
     await load();
+    if (props.embedded) emit('finalized', itemId.value);
   } catch (e) {
     $q.notify({ type: 'negative', message: e.response?.data?.detail || e.message || 'Failed to save and finalize imported claim' });
   } finally {
@@ -3757,7 +3991,7 @@ async function flagClaim() {
 }
 
 watch(
-  () => route.params.itemId,
+  () => (props.embedded ? props.embeddedItemId : route.params.itemId),
   async (newId) => {
     const id = Number(newId);
     if (!id) return;
@@ -3801,6 +4035,14 @@ watch(
   box-shadow: inset 0 0 0 1px rgba(244, 67, 54, 0.2);
 }
 
+.medicine-tricky-prescription-section {
+  margin: 0 -4px;
+  padding: 8px 8px 4px;
+  border-radius: 6px;
+  background-color: rgba(255, 193, 7, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(255, 160, 0, 0.35);
+}
+
 .service-outside-span-section {
   margin: 0 -4px;
   padding: 8px 8px 4px;
@@ -3819,8 +4061,14 @@ watch(
   z-index: 2000;
 }
 
-.q-page.revert-bar-visible {
+.q-page.revert-bar-visible,
+.claim-edit-page.revert-bar-visible {
   padding-bottom: 64px;
+}
+
+.claim-edit-page:not(.claim-edit-page--embedded) {
+  padding-left: 1.75rem;
+  padding-right: 1.75rem;
 }
 
 .hms-page > form > .q-card,
@@ -3848,20 +4096,62 @@ watch(
 
 .claim-hero {
   position: sticky;
-  top: 0;
-  z-index: 50;
+  top: calc(var(--hms-header-height, 56px) + 0.4rem);
+  z-index: 40;
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  padding: 12px 14px;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid rgba(0,0,0,.08);
-  border-radius: 12px;
-  backdrop-filter: blur(6px);
-  box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  gap: 0.9rem;
+  margin-bottom: 1.05rem;
+  padding: 1.05rem 1.2rem;
+  border-radius: 1.25rem;
+  background: var(--hms-glass-bg-strong, rgba(255, 255, 255, 0.96));
+  border: 1px solid var(--hms-border-strong, rgba(0,0,0,.08));
+  box-shadow: var(--hms-shadow-lg, 0 1px 2px rgba(0,0,0,.04)), var(--hms-shadow-inner, none);
+  backdrop-filter: blur(18px) saturate(var(--hms-glass-saturate, 1));
+}
+.claim-hero__main {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  min-width: 0;
+  flex: 1;
+}
+.claim-hero__avatar {
+  width: 3rem;
+  height: 3rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: var(--hms-text-sm, 0.8rem);
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  color: var(--hms-accent, #2563eb);
+  background: var(--hms-accent-muted, #dbeafe);
+}
+.claim-hero__name {
+  margin: 0;
+  font-size: var(--hms-text-xl, 1.25rem);
+  font-weight: 750;
+  letter-spacing: var(--hms-tracking-tight, -0.02em);
+  line-height: var(--hms-leading-tight, 1.2);
+  color: var(--hms-text-primary, #0f172a);
+  text-transform: uppercase;
+}
+.claim-hero__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  margin-top: 0.35rem;
+  font-size: var(--hms-text-xs, 0.75rem);
+  color: var(--hms-text-secondary, #475569);
+}
+.claim-hero__meta .mono {
+  font-family: var(--hms-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
 }
 .claim-hero__aside {
   display: flex;
@@ -3876,18 +4166,31 @@ watch(
 .claim-hero__badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 0.35rem;
+  align-items: center;
   justify-content: flex-end;
 }
 
+.claim-edit-page--embedded {
+  min-height: 0;
+  padding: 1.1rem 1.25rem 1.75rem;
+}
+.claim-edit-page--embedded .claim-hero {
+  top: 0;
+}
 .ghims-compare-shell {
-  width: min(1180px, 94vw);
-  max-height: 90vh;
+  position: relative;
   display: flex;
   flex-direction: column;
   border-radius: 16px;
   overflow: hidden;
   box-shadow: 0 24px 60px rgba(15, 23, 42, 0.18);
+}
+.ghims-compare-shell.is-maximized {
+  border-radius: 0;
+}
+.ghims-compare-shell.is-minimized {
+  border-radius: 12px;
 }
 .ghims-compare-head {
   display: flex;
@@ -3897,7 +4200,51 @@ watch(
   padding: 18px 20px 12px;
   background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
   color: #f8fafc;
+  cursor: default;
+  user-select: none;
 }
+.ghims-compare-window-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.ghims-compare-window-actions .q-btn {
+  color: #e2e8f0;
+}
+.ghims-compare-resize {
+  position: absolute;
+  z-index: 5;
+}
+.ghims-compare-resize--n,
+.ghims-compare-resize--s {
+  left: 10px;
+  right: 10px;
+  height: 8px;
+  cursor: ns-resize;
+}
+.ghims-compare-resize--n { top: 0; }
+.ghims-compare-resize--s { bottom: 0; }
+.ghims-compare-resize--e,
+.ghims-compare-resize--w {
+  top: 10px;
+  bottom: 10px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.ghims-compare-resize--e { right: 0; }
+.ghims-compare-resize--w { left: 0; }
+.ghims-compare-resize--ne,
+.ghims-compare-resize--nw,
+.ghims-compare-resize--se,
+.ghims-compare-resize--sw {
+  width: 14px;
+  height: 14px;
+}
+.ghims-compare-resize--ne { top: 0; right: 0; cursor: nesw-resize; }
+.ghims-compare-resize--nw { top: 0; left: 0; cursor: nwse-resize; }
+.ghims-compare-resize--se { bottom: 0; right: 0; cursor: nwse-resize; }
+.ghims-compare-resize--sw { bottom: 0; left: 0; cursor: nesw-resize; }
 .ghims-compare-kicker {
   font-size: 11px;
   letter-spacing: 0.14em;
@@ -3940,7 +4287,7 @@ watch(
   text-align: center;
 }
 .ghims-compare-tabs { border-bottom: 1px solid rgba(15,23,42,.08); }
-.ghims-compare-body { overflow: auto; padding: 16px 20px 20px; background: #f8fafc; min-height: 280px; }
+.ghims-compare-body { overflow: auto; padding: 16px 20px 20px; background: #f8fafc; min-height: 0; flex: 1 1 auto; }
 .ghims-record {
   background: #fff;
   border: 1px solid #e2e8f0;
@@ -4005,5 +4352,16 @@ watch(
 }
 .gdrg-option-names span {
   display: block;
+}
+</style>
+
+<style>
+.ghims-compare-dialog .q-dialog__inner > div {
+  max-width: calc(100vw - 16px) !important;
+  max-height: calc(100vh - 16px) !important;
+}
+.ghims-compare-dialog .q-dialog__inner--maximized > div {
+  max-width: 100% !important;
+  max-height: 100% !important;
 }
 </style>
