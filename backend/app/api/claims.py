@@ -4598,6 +4598,27 @@ def list_claimit_report_batches(
     ]
 
 
+def _claimit_error_claim_amount(
+    db: Session,
+    ghims_item: Optional[ClaimXmlImportItem],
+    claim_in_db: Optional[Claim],
+    price_cache: PriceAmountCache,
+) -> Optional[float]:
+    """NHIA claim value for a ClaimIT finding row, from GHIMS payload or HMS claim."""
+    try:
+        if ghims_item is not None:
+            summary = compute_claim_summary_from_ghims_payload(
+                db, ghims_item.payload or {}, price_cache=price_cache
+            )
+            return drugs_services_from_summary(summary)["total_amount"]
+        if claim_in_db is not None:
+            summary = compute_encounter_claim_summary(db, claim_in_db.encounter, claim_in_db)
+            return drugs_services_from_summary(summary)["total_amount"]
+    except Exception:
+        return 0.0
+    return None
+
+
 @router.get("/claimit-report/batches/{batch_id}")
 def get_claimit_report_batch(
     batch_id: int,
@@ -4645,11 +4666,23 @@ def get_claimit_report_batch(
         users_by_id = {u.id: u for u in users}
     ghims_batch_file = None
     ghims_import_claim_count = None
+    batch_total_amount = None
+    price_cache = PriceAmountCache.build(db) if errors or batch.ghims_import_batch_id else None
     if batch.ghims_import_batch_id:
         gb = db.query(ClaimXmlImportBatch).filter(ClaimXmlImportBatch.id == batch.ghims_import_batch_id).first()
         if gb:
             ghims_batch_file = gb.file_name
             ghims_import_claim_count = gb.claim_count
+            linked_items = (
+                db.query(ClaimXmlImportItem)
+                .filter(ClaimXmlImportItem.batch_id == gb.id)
+                .all()
+            )
+            if linked_items:
+                batch_totals = compute_ghims_batch_claim_totals(
+                    db, linked_items, price_cache=price_cache
+                )
+                batch_total_amount = batch_totals["total_revenue"]
     error_rows = []
     for e in errors:
         claim_in_db = claims_by_claim_id.get(e.claim_claim_id)
@@ -4662,6 +4695,16 @@ def get_claimit_report_batch(
             exportable = _import_item_is_exportable(ghims_item)
         elif claim_in_db is not None:
             exportable = _claim_is_exportable(claim_in_db)
+        payload = (ghims_item.payload or {}) if ghims_item else {}
+        surname = str(payload.get("surname") or "").strip()
+        other_names = str(payload.get("otherNames") or payload.get("other_names") or "").strip()
+        client_name = " ".join([x for x in (other_names, surname) if x]).strip() or None
+        date_of_birth = str(payload.get("dateOfBirth") or payload.get("date_of_birth") or "").strip() or None
+        total_claim_amount = (
+            _claimit_error_claim_amount(db, ghims_item, claim_in_db, price_cache)
+            if price_cache is not None
+            else None
+        )
         error_rows.append({
             "id": e.id,
             "claim_claim_id": e.claim_claim_id,
@@ -4673,6 +4716,11 @@ def get_claimit_report_batch(
             "ghims_import_item_id": e.ghims_import_item_id,
             "ghims_import_item_status": ghims_status,
             "exportable": exportable,
+            "client_name": client_name,
+            "date_of_birth": date_of_birth,
+            "hospital_rec_no": str(payload.get("hospitalRecNo") or payload.get("hospital_rec_no") or "").strip() or None,
+            "member_no": str(payload.get("memberNo") or payload.get("member_no") or "").strip() or None,
+            "total_claim_amount": total_claim_amount,
             "completed_at": e.completed_at.isoformat() if e.completed_at else None,
             "completed_by_id": e.completed_by_id,
             "completed_by_name": (completed_by_user.username or completed_by_user.email or str(completed_by_user.id)) if completed_by_user else None,
@@ -4687,6 +4735,7 @@ def get_claimit_report_batch(
         "ghims_import_batch_id": batch.ghims_import_batch_id,
         "ghims_import_batch_file_name": ghims_batch_file,
         "ghims_import_claim_count": ghims_import_claim_count,
+        "batch_total_amount": batch_total_amount,
         "errors": error_rows,
     }
 
