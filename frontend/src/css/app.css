@@ -333,6 +333,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.hms-page .claim-hero__age {
+  font-weight: 700;
+  color: var(--hms-text-primary, #0f172a);
+  background: rgba(15, 23, 42, 0.06);
+  border-radius: 999px;
+  padding: 0.1rem 0.55rem;
+}
+
 .hms-page .claim-hero__badges {
   display: flex;
   flex-wrap: wrap;

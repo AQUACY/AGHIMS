@@ -358,7 +358,10 @@
                   />
                 </td>
                 <td>{{ row.claim_claim_id }}</td>
-                <td>{{ claimClientName(row) || '-' }}</td>
+                <td>
+                  <div>{{ claimClientName(row) || '-' }}</div>
+                  <div v-if="claimClientAge(row) !== '-'" class="text-caption text-grey-7">{{ claimClientAge(row) }}</div>
+                </td>
                 <td>
                   <template v-if="row.assigned_to_name">
                     <div class="text-body2">{{ row.assigned_to_name }}</div>
@@ -699,6 +702,7 @@ import {
   exportErrorMessage,
   isGhanaCardMemberExportError,
 } from '../utils/exportErrorDetail';
+import { ageYearsFromDateOfBirth, formatAgeFromDateOfBirth } from '../utils/dateUtils';
 
 const $route = useRoute()
 const monthKey = computed(() => String($route.params.monthKey || '').trim())
@@ -1463,24 +1467,13 @@ function claimHospitalRecNo(row) {
 }
 
 function claimClientAge(row) {
-  const age = claimClientAgeYears(row);
-  return age !== null ? String(age) : '-';
+  const dobRaw = row?.date_of_birth || row?.payload?.dateOfBirth || row?.payload?.date_of_birth || '';
+  return formatAgeFromDateOfBirth(dobRaw) || '-';
 }
 
 function claimClientAgeYears(row) {
   const dobRaw = row?.date_of_birth || row?.payload?.dateOfBirth || row?.payload?.date_of_birth || '';
-  if (!dobRaw) return null;
-  const dob = new Date(dobRaw);
-  if (Number.isNaN(dob.getTime())) return null;
-
-  const now = new Date();
-  let age = now.getFullYear() - dob.getFullYear();
-  const birthdayNotReachedYet = (
-    now.getMonth() < dob.getMonth()
-    || (now.getMonth() === dob.getMonth() && now.getDate() < dob.getDate())
-  );
-  if (birthdayNotReachedYet) age -= 1;
-  return age >= 0 ? age : null;
+  return ageYearsFromDateOfBirth(dobRaw);
 }
 
 function claimStatusColor(status) {

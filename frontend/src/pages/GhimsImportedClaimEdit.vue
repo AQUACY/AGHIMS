@@ -48,6 +48,7 @@
             <span v-if="payload.hospitalRecNo">Rec {{ payload.hospitalRecNo }}</span>
             <span v-if="payload.memberNo" class="mono">{{ payload.memberNo }}</span>
             <span v-if="payload.claimCheckCode" class="mono">CCC {{ payload.claimCheckCode }}</span>
+            <span v-if="clientAgeLabel" class="claim-hero__age">Age {{ clientAgeLabel }}</span>
           </div>
         </div>
       </div>
@@ -321,6 +322,14 @@
             <q-input v-model="payload.surname" label="Surname" filled class="col-12 col-md-4" />
             <q-input v-model="payload.otherNames" label="Other Names" filled class="col-12 col-md-4" />
             <q-input v-model="payload.dateOfBirth" label="Date of Birth" type="date" filled class="col-12 col-md-4" />
+            <q-input
+              :model-value="clientAgeLabel || ''"
+              label="Age"
+              filled
+              readonly
+              class="col-12 col-md-4"
+              hint="Calculated from date of birth — not part of the XML"
+            />
           </div>
         </q-card-section>
       </q-card>
@@ -1374,6 +1383,7 @@ import {
   applyServiceDateChangeToGhimsPayload,
 } from '../utils/claimGetCcc';
 import { isGhanaCard, memberNoForCcc, normalizeGhanaCard } from '../utils/memberIdentity';
+import { formatAgeFromDateOfBirth } from '../utils/dateUtils';
 import {
   buildTemplateMatchFromPrincipal,
   investigationFromTemplateItem,
@@ -1831,6 +1841,8 @@ const ghimsDisplayName = computed(() => {
   const parts = [payload.otherNames, payload.surname].map((x) => String(x || '').trim()).filter(Boolean);
   return parts.join(' ') || 'Imported claim';
 });
+
+const clientAgeLabel = computed(() => formatAgeFromDateOfBirth(payload.dateOfBirth));
 
 const ghimsInitials = computed(() => {
   const bits = ghimsDisplayName.value.split(/\s+/).filter(Boolean);
@@ -4152,6 +4164,13 @@ watch(
 .claim-hero__meta .mono {
   font-family: var(--hms-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-variant-numeric: tabular-nums;
+}
+.claim-hero__age {
+  font-weight: 700;
+  color: var(--hms-text-primary, #0f172a);
+  background: rgba(15, 23, 42, 0.06);
+  border-radius: 999px;
+  padding: 0.1rem 0.55rem;
 }
 .claim-hero__aside {
   display: flex;

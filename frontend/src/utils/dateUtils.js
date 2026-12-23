@@ -128,8 +128,39 @@ export async function isToday(date) {
 }
 
 /**
+ * Whole years of age from a date of birth. Display-only — not an XML field.
+ * @param {Date|string|null|undefined} dateOfBirth
+ * @param {Date} [asOf]
+ * @returns {number|null}
+ */
+export function ageYearsFromDateOfBirth(dateOfBirth, asOf = getApplicationDateSync()) {
+  if (!dateOfBirth) return null;
+  const dob = dateOfBirth instanceof Date ? dateOfBirth : new Date(String(dateOfBirth).trim());
+  if (Number.isNaN(dob.getTime())) return null;
+  const now = asOf instanceof Date ? asOf : new Date(asOf);
+  let age = now.getFullYear() - dob.getFullYear();
+  if (
+    now.getMonth() < dob.getMonth()
+    || (now.getMonth() === dob.getMonth() && now.getDate() < dob.getDate())
+  ) {
+    age -= 1;
+  }
+  return age >= 0 && age < 150 ? age : null;
+}
+
+/**
+ * @param {Date|string|null|undefined} dateOfBirth
+ * @returns {string} e.g. "13 years" or ""
+ */
+export function formatAgeFromDateOfBirth(dateOfBirth) {
+  const age = ageYearsFromDateOfBirth(dateOfBirth);
+  if (age === null) return '';
+  return age === 1 ? '1 year' : `${age} years`;
+}
+
+/**
  * Synchronous version of isToday.
- * 
+ *
  * @param {Date|string} date - Date to check
  * @returns {boolean} True if the date is today
  */

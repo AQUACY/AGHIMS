@@ -170,14 +170,18 @@
         <div class="ce-kpi">
           <div class="ce-kpi__label">Findings</div>
           <div class="ce-kpi__value">{{ batchStats.total }}</div>
+          <div v-if="batchStats.hasAmounts" class="ce-kpi__amount">{{ formatCurrency(batchStats.findingsAmount) }}</div>
+          <div v-if="batchTotalAmount != null" class="ce-kpi__hint">of {{ formatCurrency(batchTotalAmount) }} being sent</div>
         </div>
         <div class="ce-kpi" data-tone="critical">
-          <div class="ce-kpi__label">Errors</div>
+          <div class="ce-kpi__label">Errors remaining</div>
           <div class="ce-kpi__value">{{ batchStats.errors }}</div>
+          <div v-if="batchStats.hasAmounts" class="ce-kpi__amount">{{ formatCurrency(batchStats.errorAmount) }}</div>
         </div>
         <div class="ce-kpi" data-tone="warning">
-          <div class="ce-kpi__label">Warnings</div>
+          <div class="ce-kpi__label">Warnings remaining</div>
           <div class="ce-kpi__value">{{ batchStats.warnings }}</div>
+          <div v-if="batchStats.hasAmounts" class="ce-kpi__amount">{{ formatCurrency(batchStats.warningAmount) }}</div>
         </div>
         <div class="ce-kpi" data-tone="success">
           <div class="ce-kpi__label">Completed</div>
@@ -389,6 +393,11 @@
                 <span class="ce-index">{{ ((paginationPage - 1) * rowsPerPage) + idx + 1 }}</span>
                 <div>
                   <div class="ce-claim-id">{{ err.claim_claim_id }}</div>
+                  <div v-if="err.client_name || errorAgeLabel(err)" class="ce-muted">
+                    <span v-if="err.client_name">{{ err.client_name }}</span>
+                    <span v-if="err.client_name && errorAgeLabel(err)"> · </span>
+                    <span v-if="errorAgeLabel(err)">Age {{ errorAgeLabel(err) }}</span>
+                  </div>
                   <div v-if="rowWorkflowStatus(err)" class="ce-muted">
                     Status: {{ statusLabel(rowWorkflowStatus(err)) }}
                     <span v-if="!rowIsExportReady(err)" class="ce-status-warn"> · finalize before complete/export</span>
@@ -396,6 +405,13 @@
                 </div>
               </div>
               <div class="ce-card__chips">
+                <span
+                  v-if="err.total_claim_amount != null"
+                  class="ce-card__amount"
+                  :data-sev="err.outcome === 'ERROR' ? 'critical' : 'warning'"
+                >
+                  {{ formatCurrency(err.total_claim_amount) }}
+                </span>
                 <span class="ce-sev" :data-sev="err.outcome === 'ERROR' ? 'critical' : 'warning'">
                   {{ err.outcome }}
                 </span>
@@ -502,6 +518,7 @@ import { usePreferredReducedMotion } from '@vueuse/core';
 import { claimsAPI } from '../services/api';
 import { setClaimsNavIds, setGhimsNavIds } from '../utils/claimNav';
 import { isClaimExportable, statusLabel } from '../utils/claimVetting';
+import { formatAgeFromDateOfBirth } from '../utils/dateUtils';
 import { parseExportErrorDetail, exportErrorMessage } from '../utils/exportErrorDetail';
 import HmsPageHeader from '../components/ui/HmsPageHeader.vue';
 import HmsButton from '../components/ui/HmsButton.vue';
@@ -654,17 +671,49 @@ const filteredErrors = computed(() => {
   return list;
 });
 
+function claimAmount(row) {
+  const n = Number(row?.total_claim_amount);
+  return Number.isFinite(n) ? n : 0;
+}
+
 const batchStats = computed(() => {
   const list = batchErrors.value || [];
   let errors = 0;
   let warnings = 0;
   let completed = 0;
+  let findingsAmount = 0;
+  let errorAmount = 0;
+  let warningAmount = 0;
+  let hasAmounts = false;
   for (const e of list) {
-    if (e.outcome === 'ERROR') errors += 1;
-    else if (e.outcome === 'WARNING') warnings += 1;
-    if (e.completed_at) completed += 1;
+    const amount = claimAmount(e);
+    if (e.total_claim_amount != null) hasAmounts = true;
+    findingsAmount += amount;
+    if (e.completed_at) {
+      completed += 1;
+    } else if (e.outcome === 'ERROR') {
+      errors += 1;
+      errorAmount += amount;
+    } else if (e.outcome === 'WARNING') {
+      warnings += 1;
+      warningAmount += amount;
+    }
   }
-  return { total: list.length, errors, warnings, completed };
+  return {
+    total: list.length,
+    errors,
+    warnings,
+    completed,
+    hasAmounts,
+    findingsAmount: Math.round(findingsAmount * 100) / 100,
+    errorAmount: Math.round(errorAmount * 100) / 100,
+    warningAmount: Math.round(warningAmount * 100) / 100,
+  };
+});
+
+const batchTotalAmount = computed(() => {
+  const n = Number(currentBatch.value?.batch_total_amount);
+  return Number.isFinite(n) ? n : null;
 });
 
 const paginationMaxPages = computed(() =>
@@ -718,6 +767,13 @@ function formatDate(iso) {
   } catch {
     return iso;
   }
+}
+
+function formatCurrency(amount) {
+  const n = Number(amount);
+  return new Intl.NumberFormat('en-GH', { style: 'currency', currency: 'GHS' }).format(
+    Number.isFinite(n) ? n : 0
+  );
 }
 
 function goBack() {
@@ -831,6 +887,10 @@ async function openBatch(id) {
   } catch (e) {
     $q.notify({ type: 'negative', message: e.response?.data?.detail || 'Failed to load batch' });
   }
+}
+
+function errorAgeLabel(err) {
+  return formatAgeFromDateOfBirth(err?.date_of_birth) || '';
 }
 
 function editClaim(claimId) {
@@ -991,6 +1051,7 @@ async function toggleCompleted(err) {
   try {
     await claimsAPI.setClaimitErrorComplete(batchId, err.id, markingComplete);
     const res = await claimsAPI.getClaimitBatch(batchId);
+    currentBatch.value = res.data;
     batchErrors.value = res.data?.errors || [];
   } catch (e) {
     $q.notify({
@@ -1418,8 +1479,27 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
-.ce-kpi[data-tone='critical'] .ce-kpi__value { color: var(--hms-critical); }
-.ce-kpi[data-tone='warning'] .ce-kpi__value { color: var(--hms-warning); }
+.ce-kpi__amount {
+  margin-top: 0.2rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--hms-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ce-kpi__hint {
+  margin-top: 0.12rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--hms-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ce-kpi[data-tone='critical'] .ce-kpi__value,
+.ce-kpi[data-tone='critical'] .ce-kpi__amount { color: var(--hms-critical); }
+.ce-kpi[data-tone='warning'] .ce-kpi__value,
+.ce-kpi[data-tone='warning'] .ce-kpi__amount { color: var(--hms-warning); }
 .ce-kpi[data-tone='success'] .ce-kpi__value { color: var(--hms-success); }
 .ce-kpi[data-tone='accent'] .ce-kpi__value { color: var(--hms-accent); }
 
@@ -1617,8 +1697,20 @@ onMounted(async () => {
 .ce-card__chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.35rem;
 }
+
+.ce-card__amount {
+  font-size: 0.78rem;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--hms-text-primary);
+}
+
+.ce-card__amount[data-sev='critical'] { color: var(--hms-critical); }
+.ce-card__amount[data-sev='warning'] { color: var(--hms-warning); }
 
 .ce-sev {
   font-size: 0.68rem;
