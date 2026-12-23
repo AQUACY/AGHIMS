@@ -372,6 +372,14 @@
             outline
             @click="bulkSetStatus('reopen')"
           />
+          <q-btn
+            color="positive"
+            icon="done_all"
+            label="Finalize drafts"
+            :loading="finalizingDrafts"
+            outline
+            @click="finalizeDrafts"
+          />
           <q-btn color="primary" icon="download" :label="selectedItemIds.length ? `Export ${selectedItemIds.length} selected` : 'Export selected'" :disable="selectedItemIds.length === 0" :loading="exporting" @click="exportSelected" />
         </q-card-section>
       </section>
@@ -417,7 +425,10 @@
                   />
                 </td>
                 <td>{{ row.claim_claim_id }}</td>
-                <td>{{ claimClientName(row) || '-' }}</td>
+                <td>
+                  <div>{{ claimClientName(row) || '-' }}</div>
+                  <div v-if="claimClientAge(row) !== '-'" class="text-caption text-grey-7">{{ claimClientAge(row) }}</div>
+                </td>
                 <td>
                   <template v-if="row.assigned_to_name">
                     <div class="text-body2">{{ row.assigned_to_name }}</div>
@@ -753,6 +764,7 @@ import {
   exportErrorMessage,
   isGhanaCardMemberExportError,
 } from '../utils/exportErrorDetail';
+import { ageYearsFromDateOfBirth, formatAgeFromDateOfBirth } from '../utils/dateUtils';
 
 const $route = useRoute()
 
@@ -785,6 +797,7 @@ const totalsLoading = ref(false);
 const exportingSingleItemId = ref(null);
 const statusLoadingItemId = ref(null);
 const bulkUpdating = ref(false);
+const finalizingDrafts = ref(false);
 const assigning = ref(false);
 const showDemarcateDialog = ref(false);
 const demarcateDialogBusy = ref(false);
@@ -1437,24 +1450,13 @@ function claimHospitalRecNo(row) {
 }
 
 function claimClientAge(row) {
-  const age = claimClientAgeYears(row);
-  return age !== null ? String(age) : '-';
+  const dobRaw = row?.date_of_birth || row?.payload?.dateOfBirth || row?.payload?.date_of_birth || '';
+  return formatAgeFromDateOfBirth(dobRaw) || '-';
 }
 
 function claimClientAgeYears(row) {
   const dobRaw = row?.date_of_birth || row?.payload?.dateOfBirth || row?.payload?.date_of_birth || '';
-  if (!dobRaw) return null;
-  const dob = new Date(dobRaw);
-  if (Number.isNaN(dob.getTime())) return null;
-
-  const now = new Date();
-  let age = now.getFullYear() - dob.getFullYear();
-  const birthdayNotReachedYet = (
-    now.getMonth() < dob.getMonth()
-    || (now.getMonth() === dob.getMonth() && now.getDate() < dob.getDate())
-  );
-  if (birthdayNotReachedYet) age -= 1;
-  return age >= 0 ? age : null;
+  return ageYearsFromDateOfBirth(dobRaw);
 }
 
 function claimStatusColor(status) {
@@ -1528,6 +1530,56 @@ async function promptFlagComment(title) {
       .onCancel(() => resolve(null))
       .onDismiss(() => resolve(null));
   });
+}
+
+async function finalizeDrafts() {
+  if (!viewingBatchId.value) return;
+  const drafts = (currentBatch.value?.claims || []).filter(
+    (row) => String(row.status || '').toLowerCase() === 'draft',
+  ).length;
+  const ok = await new Promise((resolve) => {
+    $q.dialog({
+      title: 'Finalize draft claims',
+      message: drafts
+        ? `Finalize ${drafts} draft claim(s). Dose, frequency, and days are only a check — a usable Unparsed line is enough. If one fails, it is flagged with the reason and the rest are still finalized.`
+        : 'There are no draft claims. This will report how many still need to be looked at.',
+      cancel: true,
+      persistent: true,
+      ok: { label: 'Finalize drafts', color: 'positive' },
+    }).onOk(() => resolve(true)).onCancel(() => resolve(false)).onDismiss(() => resolve(false));
+  });
+  if (!ok) return;
+  finalizingDrafts.value = true;
+  try {
+    const res = await claimsAPI.finalizeGhimsImportDrafts(viewingBatchId.value);
+    const data = res.data || {};
+    await loadBatchClaims(viewingBatchId.value);
+    const finalized = Number(data.finalized || 0);
+    const remaining = Number(data.remaining || 0);
+    let message = `Finalized ${finalized}. Nothing left to look at.`;
+    if (remaining && finalized) message = `Finalized ${finalized}. ${remaining} still need to be looked at.`;
+    else if (remaining) message = `${remaining} still need to be looked at.`;
+    if (remaining) {
+      $q.dialog({
+        title: 'Some claims still need a look',
+        message,
+        cancel: { label: 'Close', flat: true },
+        ok: { label: 'Show them', color: 'negative' },
+      }).onOk(() => {
+        statusFilter.value = 'flagged';
+      });
+    } else {
+      $q.notify({ type: 'positive', message, position: 'top' });
+    }
+  } catch (e) {
+    $q.notify({
+      type: 'negative',
+      message: e.response?.data?.detail || 'Failed to finalize draft claims',
+      position: 'top',
+    });
+  } finally {
+    finalizingDrafts.value = false;
+  }
 }
 
 async function bulkSetStatus(action) {

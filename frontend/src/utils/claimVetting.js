@@ -55,6 +55,8 @@ export function statusLabel(status) {
     claims_vetted: 'claims vetted',
     finalized: 'finalized',
     reopened: 'reopened',
+    ghims_pending: 'pending on GHIMS',
+    ghims_on_admission: 'on admission on GHIMS',
   };
   return map[s] || s || '—';
 }
@@ -70,6 +72,8 @@ export function statusColor(status) {
     claims_vetted: 'deep-purple',
     finalized: 'positive',
     reopened: 'warning',
+    ghims_pending: 'warning',
+    ghims_on_admission: 'blue-grey',
   };
   return map[s] || 'grey';
 }

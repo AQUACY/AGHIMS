@@ -180,7 +180,7 @@
  * Claims premium surfaces — Zendenta-inspired white cards, soft shadow, airy tables.
  * Higher specificity than page-scoped .diag-panel so all Claims routes share one look.
  */
-.q-page.hms-page .diag-panel {
+.hms-page .diag-panel {
   margin-bottom: 1.05rem;
   border: 1px solid var(--hms-border);
   border-radius: 1.25rem;
@@ -189,8 +189,8 @@
   overflow: hidden;
 }
 
-.q-page.hms-page .diag-panel > .panel-head,
-.q-page.hms-page .diag-panel .panel-head {
+.hms-page .diag-panel > .panel-head,
+.hms-page .diag-panel .panel-head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -201,43 +201,43 @@
   background: linear-gradient(180deg, var(--hms-surface) 0%, transparent 100%);
 }
 
-.q-page.hms-page .panel-title {
+.hms-page .panel-title {
   font-size: var(--hms-text-base);
   font-weight: 750;
   letter-spacing: var(--hms-tracking-tight);
   color: var(--hms-text-primary);
 }
 
-.q-page.hms-page .panel-sub {
+.hms-page .panel-sub {
   margin-top: 0.2rem;
   font-size: var(--hms-text-xs);
   color: var(--hms-text-muted);
   max-width: 62ch;
 }
 
-.q-page.hms-page .panel-body {
+.hms-page .panel-body {
   padding: 1.05rem 1.2rem;
 }
 
-.q-page.hms-page .panel-body.table-wrap,
-.q-page.hms-page .table-wrap {
+.hms-page .panel-body.table-wrap,
+.hms-page .table-wrap {
   padding: 0.35rem 0.55rem 0.65rem;
   overflow-x: auto;
 }
 
-.q-page.hms-page .diag-table {
+.hms-page .diag-table {
   background: transparent;
 }
 
-.q-page.hms-page .diag-table thead tr,
-.q-page.hms-page .diag-table :deep(thead tr),
-.q-page.hms-page .q-table thead tr {
+.hms-page .diag-table thead tr,
+.hms-page .diag-table :deep(thead tr),
+.hms-page .q-table thead tr {
   background: transparent;
 }
 
-.q-page.hms-page .diag-table th,
-.q-page.hms-page .diag-table :deep(th),
-.q-page.hms-page .q-markup-table th {
+.hms-page .diag-table th,
+.hms-page .diag-table :deep(th),
+.hms-page .q-markup-table th {
   font-size: 0.68rem !important;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -249,16 +249,16 @@
   padding-bottom: 0.75rem !important;
 }
 
-.q-page.hms-page .diag-table td,
-.q-page.hms-page .diag-table :deep(td),
-.q-page.hms-page .q-markup-table td {
+.hms-page .diag-table td,
+.hms-page .diag-table :deep(td),
+.hms-page .q-markup-table td {
   border-color: var(--hms-border) !important;
   color: var(--hms-text-primary);
   padding-top: 0.85rem !important;
   padding-bottom: 0.85rem !important;
 }
 
-.q-page.hms-page .empty-hint {
+.hms-page .empty-hint {
   margin: 0;
   padding: 1.5rem 0.5rem;
   text-align: center;
@@ -266,7 +266,7 @@
   color: var(--hms-text-muted);
 }
 
-.q-page.hms-page .claim-hero {
+.hms-page .claim-hero {
   position: sticky;
   /* Stick below the fixed app header (window scroll), not under it */
   top: calc(var(--hms-header-height) + 0.4rem);
@@ -286,7 +286,7 @@
   -webkit-backdrop-filter: blur(18px) saturate(var(--hms-glass-saturate));
 }
 
-.q-page.hms-page .claim-hero__main {
+.hms-page .claim-hero__main {
   display: flex;
   align-items: center;
   gap: 0.9rem;
@@ -294,7 +294,7 @@
   flex: 1;
 }
 
-.q-page.hms-page .claim-hero__avatar {
+.hms-page .claim-hero__avatar {
   width: 3rem;
   height: 3rem;
   border-radius: 999px;
@@ -309,7 +309,7 @@
   background: var(--hms-accent-muted);
 }
 
-.q-page.hms-page .claim-hero__name {
+.hms-page .claim-hero__name {
   margin: 0;
   font-size: var(--hms-text-xl);
   font-weight: 750;
@@ -319,7 +319,7 @@
   text-transform: uppercase;
 }
 
-.q-page.hms-page .claim-hero__meta {
+.hms-page .claim-hero__meta {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem 0.65rem;
@@ -328,33 +328,41 @@
   color: var(--hms-text-secondary);
 }
 
-.q-page.hms-page .claim-hero__meta .mono {
+.hms-page .claim-hero__meta .mono {
   font-family: var(--hms-font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-.q-page.hms-page .claim-hero__badges {
+.hms-page .claim-hero__age {
+  font-weight: 700;
+  color: var(--hms-text-primary, #0f172a);
+  background: rgba(15, 23, 42, 0.06);
+  border-radius: 999px;
+  padding: 0.1rem 0.55rem;
+}
+
+.hms-page .claim-hero__badges {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
   align-items: center;
 }
 
-.q-page.hms-page .claim-hero__aside {
+.hms-page .claim-hero__aside {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
 
-.q-page.hms-page .claim-kpi-grid {
+.hms-page .claim-kpi-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.85rem;
   margin-bottom: 1.15rem;
 }
 
-.q-page.hms-page .claim-kpi {
+.hms-page .claim-kpi {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -367,17 +375,17 @@
   transition: box-shadow var(--hms-duration-normal) var(--hms-ease-out);
 }
 
-.q-page.hms-page .claim-kpi:hover {
+.hms-page .claim-kpi:hover {
   box-shadow: var(--hms-shadow-lg);
 }
 
-.q-page.hms-page .claim-kpi__label {
+.hms-page .claim-kpi__label {
   font-size: var(--hms-text-sm);
   font-weight: 650;
   color: var(--hms-text-secondary);
 }
 
-.q-page.hms-page .claim-kpi__value {
+.hms-page .claim-kpi__value {
   margin-top: auto;
   font-size: var(--hms-text-3xl);
   font-weight: 750;
@@ -387,7 +395,7 @@
   color: var(--hms-text-primary);
 }
 
-.q-page.hms-page .claim-kpi__icon {
+.hms-page .claim-kpi__icon {
   width: 2.25rem;
   height: 2.25rem;
   border-radius: var(--hms-radius-lg);
@@ -397,7 +405,7 @@
   flex-shrink: 0;
 }
 
-.q-page.hms-page .batch-row {
+.hms-page .batch-row {
   border-radius: var(--hms-radius-xl) !important;
   box-shadow: none;
   transition:
@@ -406,19 +414,19 @@
     transform var(--hms-duration-fast) var(--hms-ease-out);
 }
 
-.q-page.hms-page .batch-row:hover {
+.hms-page .batch-row:hover {
   border-color: var(--hms-border-strong) !important;
   background: var(--hms-surface) !important;
   transform: translateY(-1px);
 }
 
-.q-page.hms-page .hms-page-header__title {
+.hms-page .hms-page-header__title {
   font-size: clamp(1.55rem, 2.2vw, 1.9rem);
 }
 
-.q-page.hms-page .q-form > .q-card,
-.q-page.hms-page form > .q-card,
-.q-page.hms-page .q-card.diag-panel {
+.hms-page .q-form > .q-card,
+.hms-page form > .q-card,
+.hms-page .q-card.diag-panel {
   border-radius: 1.25rem !important;
   border-color: var(--hms-border) !important;
   background: var(--hms-panel-bg) !important;
@@ -426,16 +434,16 @@
   overflow: hidden;
 }
 
-.q-page.hms-page .q-form > .q-card > .q-card-section > .text-h6,
-.q-page.hms-page form > .q-card > .q-card-section > .text-h6,
-.q-page.hms-page .q-card.diag-panel .text-h6 {
+.hms-page .q-form > .q-card > .q-card-section > .text-h6,
+.hms-page form > .q-card > .q-card-section > .text-h6,
+.hms-page .q-card.diag-panel .text-h6 {
   font-size: var(--hms-text-base) !important;
   font-weight: 750 !important;
   letter-spacing: var(--hms-tracking-tight);
   color: var(--hms-text-primary) !important;
 }
 
-.q-page.hms-page .soft-banner {
+.hms-page .soft-banner {
   border-radius: var(--hms-radius-xl);
   border: 1px solid var(--hms-border);
   background: var(--hms-surface);
@@ -444,11 +452,11 @@
 }
 
 @media (max-width: 720px) {
-  .q-page.hms-page .claim-kpi-grid {
+  .hms-page .claim-kpi-grid {
     grid-template-columns: 1fr;
   }
 
-  .q-page.hms-page .claim-hero {
+  .hms-page .claim-hero {
     position: static;
   }
 }

@@ -170,14 +170,18 @@
         <div class="ce-kpi">
           <div class="ce-kpi__label">Findings</div>
           <div class="ce-kpi__value">{{ batchStats.total }}</div>
+          <div v-if="batchStats.hasAmounts" class="ce-kpi__amount">{{ formatCurrency(batchStats.findingsAmount) }}</div>
+          <div v-if="batchTotalAmount != null" class="ce-kpi__hint">of {{ formatCurrency(batchTotalAmount) }} being sent</div>
         </div>
         <div class="ce-kpi" data-tone="critical">
-          <div class="ce-kpi__label">Errors</div>
+          <div class="ce-kpi__label">Errors remaining</div>
           <div class="ce-kpi__value">{{ batchStats.errors }}</div>
+          <div v-if="batchStats.hasAmounts" class="ce-kpi__amount">{{ formatCurrency(batchStats.errorAmount) }}</div>
         </div>
         <div class="ce-kpi" data-tone="warning">
-          <div class="ce-kpi__label">Warnings</div>
+          <div class="ce-kpi__label">Warnings remaining</div>
           <div class="ce-kpi__value">{{ batchStats.warnings }}</div>
+          <div v-if="batchStats.hasAmounts" class="ce-kpi__amount">{{ formatCurrency(batchStats.warningAmount) }}</div>
         </div>
         <div class="ce-kpi" data-tone="success">
           <div class="ce-kpi__label">Completed</div>
@@ -389,6 +393,11 @@
                 <span class="ce-index">{{ ((paginationPage - 1) * rowsPerPage) + idx + 1 }}</span>
                 <div>
                   <div class="ce-claim-id">{{ err.claim_claim_id }}</div>
+                  <div v-if="err.client_name || errorAgeLabel(err)" class="ce-muted">
+                    <span v-if="err.client_name">{{ err.client_name }}</span>
+                    <span v-if="err.client_name && errorAgeLabel(err)"> · </span>
+                    <span v-if="errorAgeLabel(err)">Age {{ errorAgeLabel(err) }}</span>
+                  </div>
                   <div v-if="rowWorkflowStatus(err)" class="ce-muted">
                     Status: {{ statusLabel(rowWorkflowStatus(err)) }}
                     <span v-if="!rowIsExportReady(err)" class="ce-status-warn"> · finalize before complete/export</span>
@@ -396,6 +405,13 @@
                 </div>
               </div>
               <div class="ce-card__chips">
+                <span
+                  v-if="err.total_claim_amount != null"
+                  class="ce-card__amount"
+                  :data-sev="err.outcome === 'ERROR' ? 'critical' : 'warning'"
+                >
+                  {{ formatCurrency(err.total_claim_amount) }}
+                </span>
                 <span class="ce-sev" :data-sev="err.outcome === 'ERROR' ? 'critical' : 'warning'">
                   {{ err.outcome }}
                 </span>
@@ -416,7 +432,7 @@
                 v-if="err.ghims_import_item_id"
                 variant="secondary"
                 size="sm"
-                @click="editGhimsImportItem(err.ghims_import_item_id)"
+                @click="editGhimsImportItem(err)"
               >
                 Fix in GHIMS import
               </HmsButton>
@@ -469,6 +485,27 @@
         />
       </div>
     </template>
+
+    <q-dialog v-model="fixModalOpen" maximized persistent class="ce-fix-dialog">
+      <q-card class="ce-fix-shell">
+        <q-bar class="ce-fix-bar">
+          <div class="ce-fix-bar__title">Fix in GHIMS import</div>
+          <q-space />
+          <q-btn dense flat icon="close" aria-label="Close claim editor" @click="closeFixModal" />
+        </q-bar>
+        <div class="ce-fix-body">
+          <GhimsImportedClaimEdit
+            v-if="fixModalOpen && fixItemId"
+            :key="fixItemId"
+            embedded
+            :embedded-item-id="fixItemId"
+            @close="closeFixModal"
+            @finalized="onFixFinalized"
+            @item-changed="onFixItemChanged"
+          />
+        </div>
+      </q-card>
+    </q-dialog>
   </q-page>
 </template>
 
@@ -481,9 +518,11 @@ import { usePreferredReducedMotion } from '@vueuse/core';
 import { claimsAPI } from '../services/api';
 import { setClaimsNavIds, setGhimsNavIds } from '../utils/claimNav';
 import { isClaimExportable, statusLabel } from '../utils/claimVetting';
+import { formatAgeFromDateOfBirth } from '../utils/dateUtils';
 import { parseExportErrorDetail, exportErrorMessage } from '../utils/exportErrorDetail';
 import HmsPageHeader from '../components/ui/HmsPageHeader.vue';
 import HmsButton from '../components/ui/HmsButton.vue';
+import GhimsImportedClaimEdit from './GhimsImportedClaimEdit.vue';
 
 const STORAGE_KEY = 'claimit_batch_selections';
 
@@ -511,6 +550,9 @@ const paginationPage = ref(1);
 const completingErrorId = ref(null);
 const uploadGhimsBatchId = ref(null);
 const uploadMainHmsOnly = ref(false);
+const fixModalOpen = ref(false);
+const fixItemId = ref(null);
+const fixErrorRow = ref(null);
 
 const ghimsBatches = ref([]);
 const ghimsBatchesLoading = ref(false);
@@ -629,17 +671,49 @@ const filteredErrors = computed(() => {
   return list;
 });
 
+function claimAmount(row) {
+  const n = Number(row?.total_claim_amount);
+  return Number.isFinite(n) ? n : 0;
+}
+
 const batchStats = computed(() => {
   const list = batchErrors.value || [];
   let errors = 0;
   let warnings = 0;
   let completed = 0;
+  let findingsAmount = 0;
+  let errorAmount = 0;
+  let warningAmount = 0;
+  let hasAmounts = false;
   for (const e of list) {
-    if (e.outcome === 'ERROR') errors += 1;
-    else if (e.outcome === 'WARNING') warnings += 1;
-    if (e.completed_at) completed += 1;
+    const amount = claimAmount(e);
+    if (e.total_claim_amount != null) hasAmounts = true;
+    findingsAmount += amount;
+    if (e.completed_at) {
+      completed += 1;
+    } else if (e.outcome === 'ERROR') {
+      errors += 1;
+      errorAmount += amount;
+    } else if (e.outcome === 'WARNING') {
+      warnings += 1;
+      warningAmount += amount;
+    }
   }
-  return { total: list.length, errors, warnings, completed };
+  return {
+    total: list.length,
+    errors,
+    warnings,
+    completed,
+    hasAmounts,
+    findingsAmount: Math.round(findingsAmount * 100) / 100,
+    errorAmount: Math.round(errorAmount * 100) / 100,
+    warningAmount: Math.round(warningAmount * 100) / 100,
+  };
+});
+
+const batchTotalAmount = computed(() => {
+  const n = Number(currentBatch.value?.batch_total_amount);
+  return Number.isFinite(n) ? n : null;
 });
 
 const paginationMaxPages = computed(() =>
@@ -693,6 +767,13 @@ function formatDate(iso) {
   } catch {
     return iso;
   }
+}
+
+function formatCurrency(amount) {
+  const n = Number(amount);
+  return new Intl.NumberFormat('en-GH', { style: 'currency', currency: 'GHS' }).format(
+    Number.isFinite(n) ? n : 0
+  );
 }
 
 function goBack() {
@@ -772,6 +853,9 @@ async function uploadReport() {
     } else if (data.ghims_match_reason === 'none' && (data.error_count || 0) > 0) {
       extra = ' No GHIMS batch matched; pick the batch next time or check claim IDs.';
     }
+    if (data.reopened_error_claims) {
+      extra += ` Reopened ${data.reopened_error_claims} finalized claim(s) with errors to draft.`;
+    }
     $q.notify({
       type: 'positive',
       message: `Report uploaded. ${data.error_count} claim(s) with errors/warnings.${extra}`,
@@ -805,6 +889,10 @@ async function openBatch(id) {
   }
 }
 
+function errorAgeLabel(err) {
+  return formatAgeFromDateOfBirth(err?.date_of_birth) || '';
+}
+
 function editClaim(claimId) {
   setClaimsNavIds(
     (filteredErrors.value || [])
@@ -815,15 +903,132 @@ function editClaim(claimId) {
   window.open(route.href, '_blank');
 }
 
-function editGhimsImportItem(itemId) {
+function isWarningOnly(err) {
+  return String(err?.outcome || '').trim().toUpperCase() === 'WARNING';
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function warningFixMessage(err) {
+  const lines = (err?.error_messages || []).map((msg) => String(msg || '').trim()).filter(Boolean);
+  const body = lines.length
+    ? lines.map((msg) => escapeHtml(msg)).join('<br>')
+    : 'ClaimIT returned a warning for this claim.';
+  return `This claim has no errors, but it has warnings:<br><br>${body}<br><br>Reopen this claim for editing?`;
+}
+
+async function reopenGhimsItemIfFinalized(err) {
+  const itemId = err?.ghims_import_item_id;
+  if (!itemId) return;
+  const status = String(err.ghims_import_item_status || '').trim().toLowerCase();
+  if (status !== 'finalized') return;
+  await claimsAPI.reopenGhimsImportItem(itemId);
+  err.ghims_import_item_status = 'draft';
+  if (viewingBatchId.value != null) {
+    const res = await claimsAPI.getClaimitBatch(viewingBatchId.value);
+    currentBatch.value = res.data;
+    batchErrors.value = res.data?.errors || [];
+    const refreshed = (batchErrors.value || []).find((row) => row.id === err.id);
+    if (refreshed) Object.assign(err, refreshed);
+  }
+}
+
+function openFixModal(err) {
+  const itemId = err?.ghims_import_item_id;
   if (!itemId) return;
   setGhimsNavIds(
     (filteredErrors.value || [])
       .map((e) => e.ghims_import_item_id)
       .filter(Boolean)
   );
-  const route = $router.resolve({ path: `/claims/ghims-import/item/${itemId}` });
-  window.open(route.href, '_blank');
+  fixErrorRow.value = err;
+  fixItemId.value = itemId;
+  fixModalOpen.value = true;
+}
+
+function closeFixModal() {
+  fixModalOpen.value = false;
+  fixItemId.value = null;
+  fixErrorRow.value = null;
+}
+
+function onFixItemChanged(itemId) {
+  const id = Number(itemId);
+  if (!id) return;
+  fixItemId.value = id;
+  const match = (batchErrors.value || []).find((row) => Number(row.ghims_import_item_id) === id);
+  if (match) fixErrorRow.value = match;
+}
+
+async function onFixFinalized() {
+  const err = fixErrorRow.value;
+  const batchId = viewingBatchId.value;
+  const itemId = fixItemId.value;
+  closeFixModal();
+  if (batchId == null) return;
+  try {
+    const res = await claimsAPI.getClaimitBatch(batchId);
+    currentBatch.value = res.data;
+    batchErrors.value = res.data?.errors || [];
+    const updated = (batchErrors.value || []).find((row) => row.id === err?.id)
+      || (batchErrors.value || []).find((row) => Number(row.ghims_import_item_id) === Number(itemId));
+    if (updated && !updated.completed_at && rowIsExportReady(updated)) {
+      await claimsAPI.setClaimitErrorComplete(batchId, updated.id, true);
+      const refreshed = await claimsAPI.getClaimitBatch(batchId);
+      currentBatch.value = refreshed.data;
+      batchErrors.value = refreshed.data?.errors || [];
+      $q.notify({
+        type: 'positive',
+        message: `${updated.claim_claim_id} finalized and marked completed.`,
+      });
+      return;
+    }
+    $q.notify({ type: 'positive', message: 'Imported claim saved and finalized.' });
+  } catch (e) {
+    $q.notify({
+      type: 'negative',
+      message: e.response?.data?.detail || 'Claim finalized, but the error row could not be marked completed.',
+    });
+  }
+}
+
+async function editGhimsImportItem(err) {
+  if (!err?.ghims_import_item_id) return;
+  if (isWarningOnly(err)) {
+    $q.dialog({
+      title: 'This claim has warnings, not errors',
+      message: warningFixMessage(err),
+      html: true,
+      persistent: true,
+      cancel: { label: 'No', flat: true },
+      ok: { label: 'Yes, reopen for editing', color: 'primary' },
+    }).onOk(async () => {
+      try {
+        await reopenGhimsItemIfFinalized(err);
+        openFixModal(err);
+      } catch (e) {
+        $q.notify({
+          type: 'negative',
+          message: e.response?.data?.detail || 'Could not reopen this claim for editing.',
+        });
+      }
+    });
+    return;
+  }
+  try {
+    await reopenGhimsItemIfFinalized(err);
+    openFixModal(err);
+  } catch (e) {
+    $q.notify({
+      type: 'negative',
+      message: e.response?.data?.detail || 'Could not open this claim for editing.',
+    });
+  }
 }
 
 async function toggleCompleted(err) {
@@ -846,6 +1051,7 @@ async function toggleCompleted(err) {
   try {
     await claimsAPI.setClaimitErrorComplete(batchId, err.id, markingComplete);
     const res = await claimsAPI.getClaimitBatch(batchId);
+    currentBatch.value = res.data;
     batchErrors.value = res.data?.errors || [];
   } catch (e) {
     $q.notify({
@@ -1273,8 +1479,27 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
-.ce-kpi[data-tone='critical'] .ce-kpi__value { color: var(--hms-critical); }
-.ce-kpi[data-tone='warning'] .ce-kpi__value { color: var(--hms-warning); }
+.ce-kpi__amount {
+  margin-top: 0.2rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--hms-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ce-kpi__hint {
+  margin-top: 0.12rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--hms-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ce-kpi[data-tone='critical'] .ce-kpi__value,
+.ce-kpi[data-tone='critical'] .ce-kpi__amount { color: var(--hms-critical); }
+.ce-kpi[data-tone='warning'] .ce-kpi__value,
+.ce-kpi[data-tone='warning'] .ce-kpi__amount { color: var(--hms-warning); }
 .ce-kpi[data-tone='success'] .ce-kpi__value { color: var(--hms-success); }
 .ce-kpi[data-tone='accent'] .ce-kpi__value { color: var(--hms-accent); }
 
@@ -1472,8 +1697,20 @@ onMounted(async () => {
 .ce-card__chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.35rem;
 }
+
+.ce-card__amount {
+  font-size: 0.78rem;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--hms-text-primary);
+}
+
+.ce-card__amount[data-sev='critical'] { color: var(--hms-critical); }
+.ce-card__amount[data-sev='warning'] { color: var(--hms-warning); }
 
 .ce-sev {
   font-size: 0.68rem;
@@ -1558,5 +1795,27 @@ onMounted(async () => {
   display: flex;
   justify-content: center;
   padding: 0.5rem 0 1rem;
+}
+
+.ce-fix-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--hms-page-bg, #f8fafc);
+}
+
+.ce-fix-bar {
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+.ce-fix-bar__title {
+  font-weight: 650;
+}
+
+.ce-fix-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 </style>

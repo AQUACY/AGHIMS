@@ -5,6 +5,8 @@ from typing import Dict, Any, List
 import re
 import xml.etree.ElementTree as ET
 
+from app.services.ghims_prescription import export_unparsed_prescription, hydrate_prescription
+
 
 def _text(el: ET.Element, tag: str) -> str:
     val = el.findtext(tag)
@@ -34,12 +36,12 @@ def _parse_claim_element(claim_el: ET.Element) -> Dict[str, Any]:
             "medicineCode": _text(med, "medicineCode"),
             "dispensedQty": _text(med, "dispensedQty"),
             "serviceDate": _text(med, "serviceDate"),
-            "prescription": {
+            "prescription": hydrate_prescription({
                 "dose": _text(prescription_el, "dose") if prescription_el is not None else "",
                 "frequency": _text(prescription_el, "frequency") if prescription_el is not None else "",
                 "duration": _text(prescription_el, "duration") if prescription_el is not None else "",
                 "unparsed": _text(prescription_el, "unparsed") if prescription_el is not None else "",
-            },
+            }),
         })
 
     procedures = []
@@ -211,7 +213,7 @@ def build_claims_xml_from_payloads(payloads: List[Dict[str, Any]]) -> str:
             ET.SubElement(m, "serviceDate").text = str(med.get("serviceDate", "") or "")
             p = ET.SubElement(m, "prescription")
             pres = med.get("prescription", {}) or {}
-            ET.SubElement(p, "unparsed").text = str(pres.get("unparsed", "") or "")
+            ET.SubElement(p, "unparsed").text = export_unparsed_prescription(pres)
 
         for proc in payload.get("procedures", []):
             pr = ET.SubElement(claim_el, "procedure")

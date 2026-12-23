@@ -39,6 +39,7 @@
             <span v-if="patientInfo.hospital_record_no">Rec {{ patientInfo.hospital_record_no }}</span>
             <span v-if="patientInfo.member_number" class="mono">{{ patientInfo.member_number }}</span>
             <span v-if="claimMeta.claim_check_code" class="mono">CCC {{ claimMeta.claim_check_code }}</span>
+            <span v-if="clientAgeLabel" class="claim-hero__age">Age {{ clientAgeLabel }}</span>
           </div>
         </div>
       </div>
@@ -227,11 +228,12 @@
               class="col-12 col-md-4"
             />
             <q-input
-              v-model="patientInfo.age"
+              :model-value="clientAgeLabel || ''"
               filled
-              type="number"
+              readonly
               label="Age"
               class="col-12 col-md-3"
+              hint="Calculated from date of birth — not part of the XML"
             />
             <div class="col-12 col-md-4">
               <div class="text-subtitle2 q-mb-xs">Gender</div>
@@ -1535,6 +1537,7 @@ import {
   applyServiceDateChangeToEditForm,
 } from '../utils/claimGetCcc';
 import { isGhanaCard, memberNoForCcc, normalizeGhanaCard } from '../utils/memberIdentity';
+import { formatAgeFromDateOfBirth } from '../utils/dateUtils';
 import {
   buildTemplateMatchFromPrincipal,
   investigationFromTemplateItem,
@@ -3911,6 +3914,8 @@ onMounted(async () => {
 });
 
 const claimNav = computed(() => getClaimsNavPosition(claimId.value));
+
+const clientAgeLabel = computed(() => formatAgeFromDateOfBirth(patientInfo.date_of_birth));
 
 const claimDisplayName = computed(() => {
   const parts = [patientInfo.other_names, patientInfo.surname].map((x) => String(x || '').trim()).filter(Boolean);

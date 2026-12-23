@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<claims>
+  <claim>
+    <claimID>VE-0006-2609010001</claimID>
+    <claimCheckCode>20668</claimCheckCode>
+    <memberNo>40552918</memberNo>
+    <surname>AGYEI</surname>
+    <otherNames>EMMANUEL</otherNames>
+    <dateOfBirth>2023-12-01</dateOfBirth>
+    <gender>M</gender>
+    <hospitalRecNo>E-0006-26090001</hospitalRecNo>
+    <isDependant>0</isDependant>
+    <includesPharmacy>1</includesPharmacy>
+    <principalGDRG>PAED36C</principalGDRG>
+    <typeOfService>IPD</typeOfService>
+    <isUnbundled>0</isUnbundled>
+    <typeOfAttendance>EAE</typeOfAttendance>
+    <serviceOutcome>DISC</serviceOutcome>
+    <dateOfService>2026-09-01</dateOfService>
+    <dateOfService>2026-09-03</dateOfService>
+    <specialtyAttended>PAED</specialtyAttended>
+    <diagnosis>
+      <gdrgCode>PAED36C</gdrgCode>
+      <diagnosis>OTHER SEVERE AND COMPLICATED PLASMODIUM FALCIPARUM MALARIA</diagnosis>
+      <icd10>B50.8</icd10>
+    </diagnosis>
+    <medicine>
+      <medicineCode>ARTESUIN2</medicineCode>
+      <dispensedQty>3</dispensedQty>
+      <serviceDate>2026-09-01</serviceDate>
+      <prescription>
+        <unparsed>48mg , 0 , 12 , 24hr x 1 day</unparsed>
+      </prescription>
+    </medicine>
+    <medicine>
+      <medicineCode>RINLACSO1</medicineCode>
+      <dispensedQty>2</dispensedQty>
+      <serviceDate>2026-09-01</serviceDate>
+      <prescription>
+        <unparsed>1L STAT</unparsed>
+      </prescription>
+    </medicine>
+    <medicine>
+      <medicineCode>CEFUROIN1</medicineCode>
+      <dispensedQty>1</dispensedQty>
+      <serviceDate>2026-09-01</serviceDate>
+      <prescription>
+        <unparsed>750MG STAT</unparsed>
+      </prescription>
+    </medicine>
+  </claim>
+</claims>
